@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust fmt, clippy, and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust 1.90
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default 1.90.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: mpw-rust-190
+      - name: Check formatting (workspace + Tauri shell sources)
+        run: |
+          cargo fmt --all -- --check
+          rustfmt --edition 2021 --check app/src-tauri/build.rs app/src-tauri/src/*.rs
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  typescript:
+    name: TypeScript check, test, and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+      - name: Typecheck (tsc)
+        run: npm --prefix ui run typecheck
+      - name: Run UI tests
+        run: npm --prefix ui test
+      - name: Build UI module
+        run: npm --prefix ui run build
+
+  repo-contract:
+    name: Repository structure and governance contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify required WP01 deliverables and clean tree
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const required = [
+              "AGENTS.md",
+              "CLAUDE.md",
+              "Cargo.toml",
+              "Cargo.lock",
+              "crates/mpw-core/Cargo.toml",
+              "crates/mpw-daemon/Cargo.toml",
+              "crates/mpw-cli/Cargo.toml",
+              "conformance/Cargo.toml",
+              "ui/package.json",
+              "ui/package-lock.json",
+              "ui/tsconfig.json",
+              "app/package.json",
+              "app/shell/index.html",
+              "app/src-tauri/Cargo.toml",
+              "app/src-tauri/Cargo.lock",
+              "app/src-tauri/tauri.conf.json",
+              "app/src-tauri/capabilities/default.json",
+              "app/src-tauri/icons/icon.ico",
+              "docs/adr/ADR-001-architecture.md",
+              "docs/adr/ADR-002-format-cnf-pin.md",
+              ".github/CODEOWNERS",
+              ".github/pull_request_template.md",
+              ".github/workflows/ci.yml"
+            ];
+            for (const f of required) {
+              if (!fs.existsSync(f)) throw new Error("Missing required file: " + f);
+            }
+            for (const j of ["ui/package.json", "ui/tsconfig.json", "app/package.json", "app/src-tauri/tauri.conf.json", "app/src-tauri/capabilities/default.json"]) {
+              JSON.parse(fs.readFileSync(j, "utf8"));
+            }
+            const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+            const forbidden = tracked.filter((p) =>
+              p.startsWith("target/") ||
+              p.includes("/target/") ||
+              p.startsWith("node_modules/") ||
+              p.includes("/node_modules/") ||
+              p.startsWith("dist/") ||
+              p.includes("/dist/")
+            );
+            if (forbidden.length) throw new Error("Forbidden tracked build outputs: " + forbidden.join(", "));
+            console.log("WP01 repository structure and governance contract OK");
+          '

@@ -1,0 +1,19 @@
+[package]
+name = "mpw-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mpw"
+path = "src/main.rs"
+
+[dependencies]
+mpw-core = { path = "../mpw-core" }
+mpw-daemon = { path = "../mpw-daemon" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
