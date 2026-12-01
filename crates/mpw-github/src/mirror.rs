@@ -29,7 +29,7 @@
 
 use crate::api::{CheckRun, GithubApi, OpenState, PullRequest, Review};
 use crate::error::{GithubError, GithubResult};
-use crate::sanitize::{clean_login, code_span};
+use crate::sanitize::{code_span, is_valid_login};
 use mpw_core::claims::{Clock, Dispatch, SystemClock, TaskEvent, TaskState};
 use mpw_core::lanes::{TaskNode, TaskStatus};
 use mpw_core::{ClaimStore, MpwError, Result, SqliteStore};
@@ -983,12 +983,14 @@ fn push_task(
             }
         }
     }
-    for label in ours.iter().filter(|label| **label != &desired.label) {
-        api.remove_label(issue_number, label)?;
-        write.labels = true;
-    }
+    // Add the new label before removing stale ones, so an interrupted pass never leaves the
+    // issue without a status label.
     if !ours.iter().any(|label| **label == desired.label) {
         api.add_labels(issue_number, std::slice::from_ref(&desired.label))?;
+        write.labels = true;
+    }
+    for label in ours.iter().filter(|label| **label != &desired.label) {
+        api.remove_label(issue_number, label)?;
         write.labels = true;
     }
 
@@ -1060,7 +1062,11 @@ fn join<'a>(items: impl Iterator<Item = &'a str>) -> String {
 }
 
 fn marker(task: &str) -> String {
-    format!("{MARKER_PREFIX}{} -->", task.replace('>', "_"))
+    let key: String = task
+        .chars()
+        .map(|c| if c == '>' || c.is_control() { '_' } else { c })
+        .collect();
+    format!("{MARKER_PREFIX}{key} -->")
 }
 
 /// The login the credentials belong to, asked once per pass.
@@ -1226,7 +1232,7 @@ fn render(
     let assignee = dispatch
         .filter(|_| holds)
         .and_then(|d| config.assignees.get(&d.owner))
-        .filter(|login| clean_login(login) == **login)
+        .filter(|login| is_valid_login(login))
         .cloned();
 
     // (label, value, volatile): volatile rows change with every heartbeat.

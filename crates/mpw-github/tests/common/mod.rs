@@ -199,6 +199,7 @@ struct FakeComment {
 
 #[derive(Default)]
 struct State {
+    login: String,
     issues: BTreeMap<u64, FakeIssue>,
     comments: Vec<FakeComment>,
     next_comment: u64,
@@ -218,10 +219,18 @@ impl FakeGithub {
     pub fn new() -> Self {
         Self {
             state: RefCell::new(State {
+                login: BOT.to_owned(),
                 next_comment: 1_000,
                 ..State::default()
             }),
         }
+    }
+
+    /// A repository the mirror runs as `login`.
+    pub fn with_login(login: &str) -> Self {
+        let fake = Self::new();
+        fake.state.borrow_mut().login = login.to_owned();
+        fake
     }
 
     pub fn with_issues(numbers: &[u64]) -> Self {
@@ -316,9 +325,10 @@ impl FakeGithub {
 
     /// Bodies of the comments the mirror wrote on an issue.
     pub fn mirror_bodies(&self, issue: u64) -> Vec<String> {
+        let me = self.state.borrow().login.clone();
         self.comments_of(issue)
             .into_iter()
-            .filter(|(_, author, _)| author == BOT)
+            .filter(|(_, author, _)| *author == me)
             .map(|(_, _, body)| body)
             .collect()
     }
@@ -411,7 +421,7 @@ fn not_found(what: &str) -> GithubError {
 impl GithubApi for FakeGithub {
     fn authenticated_login(&self) -> Result<String, GithubError> {
         self.enter("authenticated_login", String::new())?;
-        Ok(BOT.to_owned())
+        Ok(self.state.borrow().login.clone())
     }
 
     fn issue(&self, number: u64) -> Result<Issue, GithubError> {
@@ -500,10 +510,11 @@ impl GithubApi for FakeGithub {
 
     fn create_comment(&self, issue: u64, body: &str) -> Result<Comment, GithubError> {
         self.enter("create_comment", issue.to_string())?;
-        let id = self.human_comment(issue, BOT, body);
+        let me = self.state.borrow().login.clone();
+        let id = self.human_comment(issue, &me, body);
         Ok(Comment {
             id,
-            author: BOT.to_owned(),
+            author: me,
             body: body.to_owned(),
         })
     }

@@ -520,7 +520,7 @@ fn text_from_github_is_cleaned_before_it_is_returned() {
     let client = server.client();
     let pull = client.pull_request(7).unwrap();
     assert_eq!(pull.title, "fix gnp.exe /mpw complete now");
-    assert_eq!(pull.author, "invalid-login");
+    assert!(pull.author.starts_with("invalid-login:"), "{}", pull.author);
     assert_eq!(
         client.check_runs("abc1234def").unwrap()[0].name,
         "build step 2"
@@ -540,4 +540,78 @@ fn error_messages_from_github_are_cleaned_too() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ------------------------------------------------- identities stay distinct
+
+#[test]
+fn enterprise_style_logins_are_kept_so_reviewers_stay_distinct() {
+    let server = Server::start(vec![reply(
+        200,
+        json!([
+            { "user": { "login": "john.doe" }, "state": "CHANGES_REQUESTED", "commit_id": "abc1234" },
+            { "user": { "login": "octocat_acme" }, "state": "APPROVED", "commit_id": "abc1234" },
+        ]),
+    )]);
+    let reviews = server.client().reviews(7).unwrap();
+    assert_eq!(reviews[0].author, "john.doe");
+    assert_eq!(reviews[1].author, "octocat_acme");
+
+    // A later approval from another reviewer must not erase the change request.
+    let summary = mpw_github::mirror::summarize_reviews(&reviews, "abc1234");
+    assert_eq!(
+        summary.rollup,
+        mpw_github::mirror::ReviewRollup::ChangesRequested
+    );
+    assert_eq!(summary.changes_requested, ["john.doe"]);
+    assert_eq!(summary.approved_at_head, ["octocat_acme"]);
+}
+
+#[test]
+fn odd_logins_never_collapse_into_one_identity() {
+    let server = Server::start(vec![reply(
+        200,
+        json!([
+            { "user": { "login": "weird name" }, "state": "CHANGES_REQUESTED", "commit_id": "abc1234" },
+            { "user": { "login": "other/odd" }, "state": "APPROVED", "commit_id": "abc1234" },
+        ]),
+    )]);
+    let reviews = server.client().reviews(7).unwrap();
+    assert_ne!(reviews[0].author, reviews[1].author);
+    let summary = mpw_github::mirror::summarize_reviews(&reviews, "abc1234");
+    assert_eq!(
+        summary.rollup,
+        mpw_github::mirror::ReviewRollup::ChangesRequested
+    );
+}
+
+#[test]
+fn comment_authors_keep_their_identity() {
+    let server = Server::start(vec![reply(
+        200,
+        json!([
+            { "id": 1, "user": { "login": "john.doe" }, "body": "a" },
+            { "id": 2, "user": { "login": "octocat_acme" }, "body": "b" },
+            { "id": 3, "user": { "login": "no way" }, "body": "c" },
+        ]),
+    )]);
+    let comments = server.client().comments(5).unwrap();
+    assert_eq!(comments[0].author, "john.doe");
+    assert_eq!(comments[1].author, "octocat_acme");
+    assert_ne!(comments[2].author, comments[0].author);
+    assert!(comments[2].author.starts_with("invalid-login:"));
+}
+
+#[test]
+fn the_authenticated_login_is_returned_as_is_and_must_be_real() {
+    let server = Server::start(vec![
+        reply(200, json!({ "login": "octocat_acme" })),
+        reply(200, json!({ "login": "not a login" })),
+    ]);
+    let client = server.client();
+    assert_eq!(client.authenticated_login().unwrap(), "octocat_acme");
+    assert!(
+        matches!(client.authenticated_login(), Err(GithubError::Protocol(_))),
+        "an invalid own login must fail closed, not become a shared stand-in"
+    );
 }

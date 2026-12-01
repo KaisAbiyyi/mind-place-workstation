@@ -13,7 +13,8 @@
 use crate::api::{CheckRun, Comment, GithubApi, Issue, OpenState, PullRequest, Review};
 use crate::error::{GithubError, GithubResult};
 use crate::sanitize::{
-    clean_login, clean_text, MAX_CHECK_NAME_CHARS, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS,
+    clean_login, clean_text, is_valid_login, MAX_CHECK_NAME_CHARS, MAX_MESSAGE_CHARS,
+    MAX_TITLE_CHARS,
 };
 use mpw_core::claims::{Clock, SystemClock};
 use serde_json::{json, Value};
@@ -432,7 +433,16 @@ fn check_sha(sha: &str) -> GithubResult<()> {
 impl GithubApi for HttpGithub {
     fn authenticated_login(&self) -> GithubResult<String> {
         let user = self.call("GET", "/user", None)?;
-        Ok(clean_login(str_field(&user, "login")?))
+        let login = str_field(&user, "login")?;
+        // Fail closed: this value decides which comments are ours, so it must be a real
+        // login and never a stand-in shared with other accounts.
+        if is_valid_login(login) {
+            Ok(login.to_owned())
+        } else {
+            Err(protocol(
+                "`login` of the authenticated user is not a valid login",
+            ))
+        }
     }
 
     fn issue(&self, number: u64) -> GithubResult<Issue> {

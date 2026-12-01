@@ -351,6 +351,30 @@ fn a_comment_planted_by_someone_else_is_never_adopted() {
 }
 
 #[test]
+fn a_planted_comment_from_a_same_shape_login_is_not_adopted() {
+    // Enterprise-style logins: the mirror runs as `octocat_acme`; `john.doe` plants a marker.
+    let fake = FakeGithub::with_login("octocat_acme");
+    fake.add_issue(11);
+    fake.add_issue(12);
+    let planted = "<!-- mpw-mirror:v1 task=mpw/task/a -->
+planted";
+    let planted_id = fake.human_comment(11, "john.doe", planted);
+    let mut p = Project::new(MirrorConfig::default());
+
+    let report = p.sync(&fake);
+    let a = report.written.iter().find(|w| w.task == key("a")).unwrap();
+    assert_eq!(a.comment, CommentWrite::Created);
+    assert_eq!(report.outcome, SyncOutcome::Complete);
+    assert_eq!(fake.mirror_bodies(11).len(), 1);
+    let kept = fake
+        .comments_of(11)
+        .into_iter()
+        .find(|(id, _, _)| *id == planted_id)
+        .unwrap();
+    assert_eq!(kept.2, planted);
+}
+
+#[test]
 fn moving_a_task_to_another_issue_starts_fresh_there() {
     let (mut p, fake) = project();
     p.sync(&fake);

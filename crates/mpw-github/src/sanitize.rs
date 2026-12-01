@@ -5,6 +5,8 @@
 //! bounded length, with nothing that can hide or reorder characters. It is only ever kept as
 //! a field. No code path parses it for commands.
 
+use sha2::{Digest, Sha256};
+
 /// Longest PR title kept.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest check name kept.
@@ -63,25 +65,38 @@ pub fn clean_text(input: &str, max_chars: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// A GitHub login as stored, or `invalid-login` when the text is not one.
+/// Longest login accepted. github.com stops at 39, but Enterprise Managed Users and
+/// Enterprise Server logins can be longer.
+pub const MAX_LOGIN_LEN: usize = 100;
+
+/// Whether `input` has the shape of a GitHub login.
 ///
-/// Logins are 1 to 39 ASCII letters, digits and single hyphens that neither start nor end
-/// with a hyphen. Apps end in `[bot]`.
-pub fn clean_login(input: &str) -> String {
+/// ASCII letters, digits, `-`, `_` and `.`, starting with a letter or digit. `_` is how
+/// Enterprise Managed Users (`octocat_acme`) are named and `.` appears in Enterprise Server
+/// logins from LDAP (`john.doe`). Apps end in `[bot]`.
+pub fn is_valid_login(input: &str) -> bool {
     let name = input.strip_suffix("[bot]").unwrap_or(input);
-    let valid = !name.is_empty()
-        && name.len() <= 39
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && !name.contains("--")
+    !name.is_empty()
+        && name.len() <= MAX_LOGIN_LEN
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
-    if valid {
-        input.to_owned()
-    } else {
-        "invalid-login".to_owned()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// The identity key of a login read from GitHub.
+///
+/// A valid login is returned unchanged. Anything else becomes `invalid-login:<hash>`, where
+/// the hash is taken over the raw text: distinct odd logins stay distinct, so they can never
+/// be merged into one reviewer or commenter, and the `:` keeps the key from ever equalling a
+/// real login (such as the account the mirror runs as).
+pub fn clean_login(input: &str) -> String {
+    if is_valid_login(input) {
+        return input.to_owned();
     }
+    let digest = Sha256::digest(input.as_bytes());
+    let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("invalid-login:{hash}")
 }
 
 /// `input` cleaned and wrapped as a Markdown code span, so it cannot format the comment,
@@ -123,12 +138,44 @@ mod tests {
     }
 
     #[test]
-    fn logins_are_validated() {
-        assert_eq!(clean_login("octo-cat"), "octo-cat");
-        assert_eq!(clean_login("dependabot[bot]"), "dependabot[bot]");
-        for bad in ["", "-x", "x-", "a--b", "a b", "a/b", "@x", &"a".repeat(40)] {
-            assert_eq!(clean_login(bad), "invalid-login", "{bad}");
+    fn real_logins_of_every_flavour_are_kept_as_they_are() {
+        for login in [
+            "octo-cat",
+            "dependabot[bot]",
+            "john.doe",
+            "octocat_acme",
+            "a",
+            "ab--cd",
+            &"a".repeat(MAX_LOGIN_LEN),
+        ] {
+            assert!(is_valid_login(login), "{login}");
+            assert_eq!(clean_login(login), login);
         }
+    }
+
+    #[test]
+    fn invalid_logins_get_distinct_keys_that_never_equal_a_login() {
+        let bad = [
+            "",
+            "-x",
+            ".x",
+            "_x",
+            "a b",
+            "a/b",
+            "@x",
+            "x
+@y",
+            &"a".repeat(MAX_LOGIN_LEN + 1),
+        ];
+        let keys: Vec<String> = bad.iter().map(|login| clean_login(login)).collect();
+        for (login, key) in bad.iter().zip(&keys) {
+            assert!(!is_valid_login(login), "{login:?}");
+            assert!(key.starts_with("invalid-login:"), "{key}");
+            assert!(!is_valid_login(key), "a key must never pass as a login");
+            assert_eq!(&clean_login(login), key, "stable for the same text");
+        }
+        let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "distinct logins stay distinct");
     }
 
     #[test]
