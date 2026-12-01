@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mind Place Workstation CNF v1 record",
+  "description": "Structural constraints for one record. MPW also validates UTF-8 byte limits, normalized text, keys and cross-record references.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "key",
+        "kind",
+        "title",
+        "summary"
+      ],
+      "properties": {
+        "op": {
+          "const": "upsert"
+        },
+        "key": { "$ref": "#/$defs/key" },
+        "kind": { "$ref": "#/$defs/kind" },
+        "title": { "$ref": "#/$defs/title" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "body": {
+          "anyOf": [
+            { "$ref": "#/$defs/body" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attrs": { "$ref": "#/$defs/attrs" },
+        "aliases": { "$ref": "#/$defs/aliases" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "base_rev": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "key",
+        "base_rev"
+      ],
+      "properties": {
+        "op": {
+          "const": "patch"
+        },
+        "key": { "$ref": "#/$defs/key" },
+        "title": {
+          "anyOf": [
+            { "$ref": "#/$defs/title" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "anyOf": [
+            { "$ref": "#/$defs/summary" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "anyOf": [
+            { "$ref": "#/$defs/body" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clear_body": {
+          "type": "boolean",
+          "default": false
+        },
+        "attrs": {
+          "anyOf": [
+            { "$ref": "#/$defs/attrs" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "aliases": {
+          "anyOf": [
+            { "$ref": "#/$defs/aliases" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "base_rev": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      },
+      "not": {
+        "required": [
+          "clear_body",
+          "body"
+        ],
+        "properties": {
+          "clear_body": {
+            "const": true
+          },
+          "body": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "key",
+        "kind",
+        "title",
+        "summary",
+        "supersedes"
+      ],
+      "properties": {
+        "op": {
+          "const": "supersede"
+        },
+        "key": { "$ref": "#/$defs/key" },
+        "kind": { "$ref": "#/$defs/kind" },
+        "title": { "$ref": "#/$defs/title" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "body": {
+          "anyOf": [
+            { "$ref": "#/$defs/body" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attrs": { "$ref": "#/$defs/attrs" },
+        "aliases": { "$ref": "#/$defs/aliases" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "base_rev": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "supersedes": { "$ref": "#/$defs/key" },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "key",
+        "base_rev"
+      ],
+      "properties": {
+        "op": {
+          "const": "retire"
+        },
+        "key": { "$ref": "#/$defs/key" },
+        "reason": {
+          "anyOf": [
+            { "$ref": "#/$defs/summary" },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_rev": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "from",
+        "rel",
+        "to"
+      ],
+      "properties": {
+        "op": {
+          "const": "link"
+        },
+        "from": { "$ref": "#/$defs/key" },
+        "rel": { "$ref": "#/$defs/relation" },
+        "to": { "$ref": "#/$defs/key" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "evidence",
+        "from",
+        "rel",
+        "to"
+      ],
+      "properties": {
+        "op": {
+          "const": "unlink"
+        },
+        "from": { "$ref": "#/$defs/key" },
+        "rel": { "$ref": "#/$defs/relation" },
+        "to": { "$ref": "#/$defs/key" },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    }
+  ],
+  "$defs": {
+    "kind": {
+      "enum": [
+        "topic",
+        "entity",
+        "concept",
+        "decision",
+        "fact",
+        "question",
+        "task",
+        "event",
+        "artifact",
+        "rule"
+      ]
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,64}/(topic|entity|concept|decision|fact|question|task|event|artifact|rule)/[a-z0-9-]{1,64}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "attrs": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,47}$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 512
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      }
+    },
+    "aliases": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/title" }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "src",
+          "msg",
+          "span",
+          "sha"
+        ],
+        "properties": {
+          "src": {
+            "type": "string",
+            "pattern": "^src:v1:[a-f0-9]{64}$"
+          },
+          "msg": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "span": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "integer",
+                "minimum": 1
+              }
+            ]
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^(b3|sha256):[a-f0-9]{64}$"
+          },
+          "quote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 8192
+          }
+        }
+      }
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "relation": {
+      "enum": [
+        "part_of",
+        "about",
+        "depends_on",
+        "supports",
+        "contradicts",
+        "supersedes",
+        "decided_in",
+        "mentions",
+        "related_to"
+      ]
+    }
+  }
+}

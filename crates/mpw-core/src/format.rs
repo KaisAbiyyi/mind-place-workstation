@@ -1,7 +1,6 @@
 //! Pinned Curated Node Format (CNF) specification metadata and bounds (ADR-002).
 //!
-//! Full CNF dialect serialization, JSONL op-log appending, and ingest-gate
-//! verification are implemented in `MPW-WP02`.
+//! See `record` for record validation and `op_log` for the JSONL repository.
 
 use serde::{Deserialize, Serialize};
 

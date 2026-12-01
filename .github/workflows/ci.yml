@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install pinned Rust 1.90
         run: |
           rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy --no-self-update
@@ -36,6 +37,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Verify MPW project
+        uses: ./.github/actions/verify
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
 
   typescript:
     name: TypeScript check, test, and build
