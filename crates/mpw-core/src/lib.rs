@@ -1,0 +1,51 @@
+//! Core domain, format pin, and architectural ports for Mind Place Workstation (MPW).
+//!
+//! Subsequent work packages add the CNF record schema & verify gate (`WP02`),
+//! SQLite store & lane engine (`WP03`), claims & leases (`WP04`), context
+//! compiler (`WP07`), and ledger/eviction (`WP10`/`WP14`).
+
+pub mod error;
+pub mod format;
+pub mod ports;
+
+pub use error::{MpwError, Result};
+pub use format::{pinned_cnf_format, CnfLimits, FormatPin, CNF_DIALECT_VERSION, CNF_SPEC_VERSION};
+pub use ports::{
+    ArchivePort, LlmClient, MemoryPort, Notifier, PortHealth, PortKind, Runner, Store,
+};
+
+use serde::Serialize;
+
+/// Crate version compiled from `Cargo.toml`.
+pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Machine-readable summary of core version, pinned CNF format, and registered ports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BootstrapManifest {
+    pub crate_version: &'static str,
+    pub format_pin: FormatPin,
+    pub ports: Vec<&'static str>,
+}
+
+/// Returns the deterministic bootstrap manifest for `mpw-core`.
+pub fn bootstrap_manifest() -> BootstrapManifest {
+    BootstrapManifest {
+        crate_version: CRATE_VERSION,
+        format_pin: pinned_cnf_format(),
+        ports: PortKind::ALL.iter().map(|p| p.as_str()).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_manifest_serializes_cleanly() {
+        let manifest = bootstrap_manifest();
+        assert_eq!(manifest.ports.len(), 6);
+        let json = serde_json::to_value(&manifest).expect("manifest serializes to JSON");
+        assert_eq!(json["format_pin"]["spec_version"], "cnf-v1");
+        assert_eq!(json["ports"][0], "Store");
+    }
+}

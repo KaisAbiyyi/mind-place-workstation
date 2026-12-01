@@ -1,0 +1,120 @@
+use mpw_conformance::{verify_all_ports, verify_store_port, AdapterBundle};
+use mpw_core::{
+    ArchivePort, LlmClient, MemoryPort, MpwError, Notifier, PortHealth, PortKind, Result, Runner,
+    Store,
+};
+
+struct StubStore(&'static str, bool);
+impl Store for StubStore {
+    fn adapter_name(&self) -> &'static str {
+        self.0
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth {
+            port: PortKind::Store,
+            adapter: self.0.to_string(),
+            ready: self.1,
+            detail: None,
+        })
+    }
+}
+
+struct StubMemory;
+impl MemoryPort for StubMemory {
+    fn adapter_name(&self) -> &'static str {
+        "stub-memory"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth::ready(PortKind::MemoryPort, self.adapter_name()))
+    }
+}
+
+struct StubArchive;
+impl ArchivePort for StubArchive {
+    fn adapter_name(&self) -> &'static str {
+        "stub-archive"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth::ready(
+            PortKind::ArchivePort,
+            self.adapter_name(),
+        ))
+    }
+}
+
+struct StubNotifier;
+impl Notifier for StubNotifier {
+    fn adapter_name(&self) -> &'static str {
+        "stub-notifier"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth::ready(PortKind::Notifier, self.adapter_name()))
+    }
+}
+
+struct StubRunner;
+impl Runner for StubRunner {
+    fn adapter_name(&self) -> &'static str {
+        "stub-runner"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth::ready(PortKind::Runner, self.adapter_name()))
+    }
+}
+
+struct StubLlm;
+impl LlmClient for StubLlm {
+    fn adapter_name(&self) -> &'static str {
+        "stub-llm"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Ok(PortHealth::ready(PortKind::LlmClient, self.adapter_name()))
+    }
+}
+
+struct FailingStore;
+impl Store for FailingStore {
+    fn adapter_name(&self) -> &'static str {
+        "broken-store"
+    }
+    fn health(&self) -> Result<PortHealth> {
+        Err(MpwError::Unavailable("sqlite locked".into()))
+    }
+}
+
+#[test]
+fn conformance_passes_for_compliant_six_port_bundle() {
+    let store = StubStore("stub-sqlite-store", true);
+    let memory = StubMemory;
+    let archive = StubArchive;
+    let notifier = StubNotifier;
+    let runner = StubRunner;
+    let llm = StubLlm;
+
+    let report = verify_all_ports(&AdapterBundle {
+        store: &store,
+        memory: &memory,
+        archive: &archive,
+        notifier: &notifier,
+        runner: &runner,
+        llm_client: &llm,
+    });
+
+    assert!(report.passed, "expected conformance pass: {:?}", report);
+    assert_eq!(report.results.len(), 6);
+}
+
+#[test]
+fn conformance_rejects_empty_adapter_name_and_unhealthy_ports() {
+    let empty_name = StubStore("", true);
+    let empty_res = verify_store_port(&empty_name);
+    assert!(!empty_res.passed);
+
+    let unready = StubStore("unready-store", false);
+    let unready_res = verify_store_port(&unready);
+    assert!(!unready_res.passed);
+
+    let err_res = verify_store_port(&FailingStore);
+    assert!(!err_res.passed);
+    assert!(err_res.message.contains("MPW_UNAVAILABLE"));
+}
