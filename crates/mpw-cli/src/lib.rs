@@ -67,11 +67,16 @@ where
             serde_json::to_string_pretty(&service.health())
                 .map_err(|err| MpwError::ContractViolation(err.to_string()))
         }
-        ["verify", "--help" | "-h"] => Ok("Usage: mpw verify --base <commit> [--project <dir>]".into()),
+        ["verify", "--help" | "-h"] => {
+            Ok("Usage: mpw verify --base <commit> [--project <dir>]".into())
+        }
         ["verify", "--base", base] | ["verify", "--base", base, "--project", _] => {
             let root = tail.get(4).copied().unwrap_or(".");
             let report = op_log::verify(Path::new(root), base)?;
-            Ok(format!("Verified {} sessions, {} records", report.sessions, report.records))
+            Ok(format!(
+                "Verified {} sessions, {} records",
+                report.sessions, report.records
+            ))
         }
         ["verify", ..] => Err(MpwError::InvalidInput(
             "usage: mpw verify --base <commit> [--project <dir>]".into(),
@@ -79,7 +84,10 @@ where
         ["views", "generate"] | ["views", "generate", "--project", _] => {
             let root = tail.get(3).copied().unwrap_or(".");
             let report = op_log::generate_views(Path::new(root))?;
-            Ok(format!("Generated {} session views from {} records", report.sessions, report.records))
+            Ok(format!(
+                "Generated {} session views from {} records",
+                report.sessions, report.records
+            ))
         }
         ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
         ["task", ..] | ["rule", ..] | ["ask", ..] => Err(MpwError::NotImplemented(format!(

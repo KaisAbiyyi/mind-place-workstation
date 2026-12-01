@@ -1,6 +1,10 @@
 //! Session-scoped CNF logs and deterministic Markdown exports.
 
-use crate::{format::CNF_V1_LIMITS as LIMITS, record::{CnfRecord, NodeRevision}, MpwError, Result};
+use crate::{
+    format::CNF_V1_LIMITS as LIMITS,
+    record::{CnfRecord, NodeRevision},
+    MpwError, Result,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -28,10 +32,14 @@ type Logs = BTreeMap<String, SessionLog>;
 /// Appends one batch to its session. Verify the repository to check references across sessions.
 pub fn append_records(root: &Path, session: &str, records: &[CnfRecord]) -> Result<()> {
     if !valid_session(session) {
-        return Err(MpwError::InvalidInput("expected a canonical session ULID".into()));
+        return Err(MpwError::InvalidInput(
+            "expected a canonical session ULID".into(),
+        ));
     }
     if !(1..=LIMITS.max_records_per_append).contains(&records.len()) {
-        return Err(MpwError::InvalidInput("expected 1–200 records per append".into()));
+        return Err(MpwError::InvalidInput(
+            "expected 1–200 records per append".into(),
+        ));
     }
     let mut batch = Vec::new();
     for record in records {
@@ -53,14 +61,20 @@ pub fn append_records(root: &Path, session: &str, records: &[CnfRecord]) -> Resu
     let existing = read_limited(&file, &path, LOG_BYTES)?;
     let count = parse_log(session, &existing)?.len();
     if count + records.len() > LIMITS.max_records_per_shard {
-        return Err(violation(format!("{session}: session exceeds 2000 records")));
+        return Err(violation(format!(
+            "{session}: session exceeds 2000 records"
+        )));
     }
-    file.seek(SeekFrom::End(0)).map_err(|err| io_error(&path, err))?;
+    file.seek(SeekFrom::End(0))
+        .map_err(|err| io_error(&path, err))?;
     if let Err(write_error) = file.write_all(&batch).and_then(|()| file.sync_data()) {
         file.set_len(existing.len() as u64)
             .and_then(|()| file.sync_data())
             .map_err(|rollback_error| {
-                violation(format!("{}: append failed ({write_error}) and rollback failed ({rollback_error})", path.display()))
+                violation(format!(
+                    "{}: append failed ({write_error}) and rollback failed ({rollback_error})",
+                    path.display()
+                ))
             })?;
         return Err(io_error(&path, write_error));
     }
@@ -82,8 +96,10 @@ pub fn generate_views(root: &Path) -> Result<LogSummary> {
             }
         }
         let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|err| io_error(&dir, err))?;
-        temp.write_all(&contents).map_err(|err| io_error(&path, err))?;
-        temp.persist(&path).map_err(|err| io_error(&path, err.error))?;
+        temp.write_all(&contents)
+            .map_err(|err| io_error(&path, err))?;
+        temp.persist(&path)
+            .map_err(|err| io_error(&path, err.error))?;
     }
     Ok(summary(&logs))
 }
@@ -163,7 +179,9 @@ fn paths_by_session(dir: &Path, extension: &str) -> Result<BTreeMap<String, Path
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(err) => return Err(io_error(dir, err)),
     };
-    let mut entries = entries.collect::<io::Result<Vec<_>>>().map_err(|err| io_error(dir, err))?;
+    let mut entries = entries
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|err| io_error(dir, err))?;
     entries.sort_by_key(fs::DirEntry::file_name);
     let mut paths = BTreeMap::new();
     for entry in entries {
@@ -172,13 +190,18 @@ fn paths_by_session(dir: &Path, extension: &str) -> Result<BTreeMap<String, Path
             // Allow an empty-directory marker in the log, but no hidden or nested streams.
             if extension == "jsonl" {
                 if path.file_name().and_then(|name| name.to_str()) != Some(".gitkeep") {
-                    return Err(violation(format!("unexpected entry in {LOG_DIR}: {path:?}")));
+                    return Err(violation(format!(
+                        "unexpected entry in {LOG_DIR}: {path:?}"
+                    )));
                 }
                 check_file(&path)?;
             }
             continue;
         }
-        let session = path.file_stem().and_then(|stem| stem.to_str()).filter(|stem| valid_session(stem))
+        let session = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| valid_session(stem))
             .ok_or_else(|| violation(format!("expected ULID.{extension}: {path:?}")))?;
         check_file(&path)?;
         paths.insert(session.to_owned(), path);
@@ -188,9 +211,15 @@ fn paths_by_session(dir: &Path, extension: &str) -> Result<BTreeMap<String, Path
 
 fn read_limited(reader: impl Read, path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    reader.take((limit + 1) as u64).read_to_end(&mut bytes).map_err(|err| io_error(path, err))?;
+    reader
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| io_error(path, err))?;
     if bytes.len() > limit {
-        return Err(violation(format!("{} exceeds {limit} bytes", path.display())));
+        return Err(violation(format!(
+            "{} exceeds {limit} bytes",
+            path.display()
+        )));
     }
     Ok(bytes)
 }
@@ -204,11 +233,15 @@ fn parse_log(session: &str, bytes: &[u8]) -> Result<Vec<CnfRecord>> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    let lines = bytes.strip_suffix(b"\n").ok_or_else(|| violation(format!("{session}: log must end with LF")))?;
+    let lines = bytes
+        .strip_suffix(b"\n")
+        .ok_or_else(|| violation(format!("{session}: log must end with LF")))?;
     let mut records = Vec::new();
     for (index, line) in lines.split(|&byte| byte == b'\n').enumerate() {
         if index >= LIMITS.max_records_per_shard {
-            return Err(violation(format!("{session}: session exceeds 2000 records")));
+            return Err(violation(format!(
+                "{session}: session exceeds 2000 records"
+            )));
         }
         let record = CnfRecord::from_json_line(line)
             .map_err(|err| violation(format!("{LOG_DIR}/{session}.jsonl:{}: {err}", index + 1)))?;
@@ -276,7 +309,9 @@ fn validate_parents(logs: &Logs) -> Result<()> {
 fn view_paths(dir: &Path, logs: &Logs) -> Result<BTreeMap<String, PathBuf>> {
     let views = paths_by_session(dir, "md")?;
     if let Some(session) = views.keys().find(|session| !logs.contains_key(*session)) {
-        return Err(violation(format!("{VIEW_DIR}/{session}.md has no matching log")));
+        return Err(violation(format!(
+            "{VIEW_DIR}/{session}.md has no matching log"
+        )));
     }
     Ok(views)
 }
@@ -295,22 +330,41 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .output()
         .map_err(|err| io_error(Path::new("git"), err))?;
     if !output.status.success() {
-        return Err(violation(format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim())));
+        return Err(violation(format!(
+            "git {}: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
     Ok(output.stdout)
 }
 
 fn verify_prefixes(root: &Path, base: &str, logs: &Logs) -> Result<()> {
-    if !git(root, &["rev-parse", "--show-prefix"])?.trim_ascii().is_empty() {
-        return Err(MpwError::InvalidInput("verify must run at the Git project root (or use --project)".into()));
+    if !git(root, &["rev-parse", "--show-prefix"])?
+        .trim_ascii()
+        .is_empty()
+    {
+        return Err(MpwError::InvalidInput(
+            "verify must run at the Git project root (or use --project)".into(),
+        ));
     }
     let spec = format!("{base}^{{commit}}");
     let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &spec])?;
-    let commit = std::str::from_utf8(commit.trim_ascii()).map_err(|_| violation("invalid Git commit ID"))?;
-    let tree = git(root, &["ls-tree", "-rlz", "--full-tree", commit, "--", LOG_DIR])?;
-    for entry in tree.split(|&byte| byte == 0).filter(|entry| !entry.is_empty()) {
-        let entry = std::str::from_utf8(entry).map_err(|_| violation("invalid baseline log path"))?;
-        let (info, filename) = entry.split_once('\t').ok_or_else(|| violation("invalid Git tree entry"))?;
+    let commit =
+        std::str::from_utf8(commit.trim_ascii()).map_err(|_| violation("invalid Git commit ID"))?;
+    let tree = git(
+        root,
+        &["ls-tree", "-rlz", "--full-tree", commit, "--", LOG_DIR],
+    )?;
+    for entry in tree
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let entry =
+            std::str::from_utf8(entry).map_err(|_| violation("invalid baseline log path"))?;
+        let (info, filename) = entry
+            .split_once('\t')
+            .ok_or_else(|| violation("invalid Git tree entry"))?;
         let mut info = info.split_whitespace();
         let mode = info.next();
         let kind = info.next();
@@ -319,17 +373,30 @@ fn verify_prefixes(root: &Path, base: &str, logs: &Logs) -> Result<()> {
         if filename == ".mindplace/log/.gitkeep" && mode == Some("100644") {
             continue;
         }
-        let session = filename.strip_prefix(".mindplace/log/").and_then(|path| path.strip_suffix(".jsonl")).filter(|session| valid_session(session));
+        let session = filename
+            .strip_prefix(".mindplace/log/")
+            .and_then(|path| path.strip_suffix(".jsonl"))
+            .filter(|session| valid_session(session));
         let (Some(session), Some(id), Some(size)) = (session, id, size) else {
-            return Err(violation(format!("invalid baseline log entry {filename:?}")));
+            return Err(violation(format!(
+                "invalid baseline log entry {filename:?}"
+            )));
         };
         if kind != Some("blob") || !matches!(mode, Some("100644" | "100755")) || size > LOG_BYTES {
-            return Err(violation(format!("invalid baseline log type or size: {filename}")));
+            return Err(violation(format!(
+                "invalid baseline log type or size: {filename}"
+            )));
         }
-        let current = logs.get(session).ok_or_else(|| violation(format!("append-only violation: {filename} was removed")))?;
+        let current = logs
+            .get(session)
+            .ok_or_else(|| violation(format!("append-only violation: {filename} was removed")))?;
         let previous = git(root, &["cat-file", "blob", id])?;
-        if (!previous.is_empty() && !previous.ends_with(b"\n")) || !current.bytes.starts_with(&previous) {
-            return Err(violation(format!("append-only violation: {filename} changed its baseline bytes")));
+        if (!previous.is_empty() && !previous.ends_with(b"\n"))
+            || !current.bytes.starts_with(&previous)
+        {
+            return Err(violation(format!(
+                "append-only violation: {filename} changed its baseline bytes"
+            )));
         }
     }
     Ok(())

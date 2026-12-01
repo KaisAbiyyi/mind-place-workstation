@@ -25,8 +25,16 @@ fn record(value: &Value) -> CnfRecord {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git").current_dir(root).args(args).output().unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn setup(root: &Path) {
@@ -43,15 +51,26 @@ fn commit(root: &Path) {
 }
 
 fn mpw(root: &Path, args: &[&str]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_mpw")).current_dir(root).args(args).output().unwrap();
-    let text = if output.status.success() { output.stdout } else { output.stderr };
+    let output = Command::new(env!("CARGO_BIN_EXE_mpw"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    let text = if output.status.success() {
+        output.stdout
+    } else {
+        output.stderr
+    };
     (output.status.success(), String::from_utf8(text).unwrap())
 }
 
 fn expect_mpw(root: &Path, args: &[&str], success: bool, message: &str) {
     let (ok, output) = mpw(root, args);
     assert_eq!(ok, success, "{output}");
-    assert!(output.contains(message), "expected {message:?} in {output:?}");
+    assert!(
+        output.contains(message),
+        "expected {message:?} in {output:?}"
+    );
 }
 
 #[test]
@@ -71,11 +90,23 @@ fn verifies_append_but_rejects_stale_view_rewrites_truncation_and_deletion() {
     expect_mpw(root, &["verify", "--base", "HEAD"], true, "2 records");
     let path = root.join(format!(".mindplace/log/{SESSION_A}.jsonl"));
     let original = fs::read(&path).unwrap();
-    let rewritten = String::from_utf8(original).unwrap().replace("A rule from a session.", "Edited history.");
+    let rewritten = String::from_utf8(original)
+        .unwrap()
+        .replace("A rule from a session.", "Edited history.");
     fs::write(&path, rewritten).unwrap();
-    expect_mpw(root, &["verify", "--base", "HEAD"], false, "append-only violation");
+    expect_mpw(
+        root,
+        &["verify", "--base", "HEAD"],
+        false,
+        "append-only violation",
+    );
     fs::write(&path, []).unwrap();
-    expect_mpw(root, &["verify", "--base", "HEAD"], false, "append-only violation");
+    expect_mpw(
+        root,
+        &["verify", "--base", "HEAD"],
+        false,
+        "append-only violation",
+    );
     fs::remove_file(&path).unwrap();
     expect_mpw(root, &["verify", "--base", "HEAD"], false, "was removed");
 }
@@ -87,7 +118,12 @@ fn gate_rejects_missing_parents_and_accepts_a_parent_in_another_session() {
     setup(root);
     let patch = json!({"op": "patch", "key": "project/rule/parent", "summary": "Revised.", "evidence": evidence(), "base_rev": 1});
     append_records(root, SESSION_A, &[record(&patch)]).unwrap();
-    expect_mpw(root, &["verify", "--base", "HEAD"], false, "missing or unresolved parent project/rule/parent");
+    expect_mpw(
+        root,
+        &["verify", "--base", "HEAD"],
+        false,
+        "missing or unresolved parent project/rule/parent",
+    );
     append_records(root, SESSION_B, &[record(&upsert("Parent"))]).unwrap();
     expect_mpw(root, &["views", "generate"], true, "2 records");
     expect_mpw(root, &["verify", "--base", "HEAD"], true, "2 records");
@@ -105,10 +141,19 @@ fn independent_session_branches_merge_without_conflicts() {
     setup(&root);
     let a = temp.path().join("a");
     let b = temp.path().join("b");
-    git(&root, &["worktree", "add", "-b", "session-a", a.to_str().unwrap()]);
-    git(&root, &["worktree", "add", "-b", "session-b", b.to_str().unwrap()]);
+    git(
+        &root,
+        &["worktree", "add", "-b", "session-a", a.to_str().unwrap()],
+    );
+    git(
+        &root,
+        &["worktree", "add", "-b", "session-b", b.to_str().unwrap()],
+    );
     std::thread::scope(|scope| {
-        for (path, session, title) in [(&a, SESSION_A, "First rule"), (&b, SESSION_B, "Second rule")] {
+        for (path, session, title) in [
+            (&a, SESSION_A, "First rule"),
+            (&b, SESSION_B, "Second rule"),
+        ] {
             scope.spawn(move || {
                 append_records(path, session, &[record(&upsert(title))]).unwrap();
                 expect_mpw(path, &["views", "generate"], true, "1 record");
@@ -118,16 +163,30 @@ fn independent_session_branches_merge_without_conflicts() {
     });
     git(&root, &["merge", "--no-edit", "session-a"]);
     git(&root, &["merge", "--no-edit", "session-b"]);
-    expect_mpw(&root, &["verify", "--base", "HEAD^"], true, "2 sessions, 2 records");
+    expect_mpw(
+        &root,
+        &["verify", "--base", "HEAD^"],
+        true,
+        "2 sessions, 2 records",
+    );
 }
 
 #[test]
 fn record_gate_rejects_invalid_wire_shapes_and_limits() {
     let valid = upsert("Rule one");
-    assert_eq!(key_from_title("project", NodeKind::Rule, "  Rule one ").unwrap(), "project/rule/rule-one");
+    assert_eq!(
+        key_from_title("project", NodeKind::Rule, "  Rule one ").unwrap(),
+        "project/rule/rule-one"
+    );
     let non_ascii = key_from_title("project", NodeKind::Rule, "規則").unwrap();
-    assert_eq!(non_ascii, key_from_title("project", NodeKind::Rule, "規則").unwrap());
-    assert_ne!(non_ascii, key_from_title("project", NodeKind::Rule, "作業").unwrap());
+    assert_eq!(
+        non_ascii,
+        key_from_title("project", NodeKind::Rule, "規則").unwrap()
+    );
+    assert_ne!(
+        non_ascii,
+        key_from_title("project", NodeKind::Rule, "作業").unwrap()
+    );
     assert!(matches!(record(&valid), CnfRecord::Upsert { .. }));
     for (field, invalid) in [
         ("unexpected", json!(true)),
@@ -141,7 +200,10 @@ fn record_gate_rejects_invalid_wire_shapes_and_limits() {
     ] {
         let mut invalid_record = valid.clone();
         invalid_record[field] = invalid;
-        assert!(CnfRecord::from_json_line(invalid_record.to_string().as_bytes()).is_err(), "{field}");
+        assert!(
+            CnfRecord::from_json_line(invalid_record.to_string().as_bytes()).is_err(),
+            "{field}"
+        );
     }
     let mut padded = valid.to_string().into_bytes();
     padded.resize(8193, b' ');
@@ -162,5 +224,10 @@ fn cyclic_supersedes_without_a_parent_are_rejected() {
         item["supersedes"] = json!(parent);
         append_records(root, session, &[record(&item)]).unwrap();
     }
-    expect_mpw(root, &["verify", "--base", "HEAD"], false, "missing or unresolved parent");
+    expect_mpw(
+        root,
+        &["verify", "--base", "HEAD"],
+        false,
+        "missing or unresolved parent",
+    );
 }

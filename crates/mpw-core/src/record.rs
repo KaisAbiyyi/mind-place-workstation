@@ -154,10 +154,16 @@ impl CnfRecord {
             || line.len() > LIMITS.max_record_bytes
             || line.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
         {
-            return Err(invalid("expected one UTF-8 JSON record of at most 8192 bytes"));
+            return Err(invalid(
+                "expected one UTF-8 JSON record of at most 8192 bytes",
+            ));
         }
-        let record: Self = serde_json::from_slice(line)
-            .map_err(|err| invalid(format!("invalid CNF JSON: {}", err.to_string().escape_debug())))?;
+        let record: Self = serde_json::from_slice(line).map_err(|err| {
+            invalid(format!(
+                "invalid CNF JSON: {}",
+                err.to_string().escape_debug()
+            ))
+        })?;
         record.validate()?;
         Ok(record)
     }
@@ -174,8 +180,31 @@ impl CnfRecord {
 
     fn validate(&self) -> Result<()> {
         match self {
-            Self::Upsert { key, kind, title, summary, body, attrs, aliases, evidence, confidence, base_rev }
-            | Self::Supersede { key, kind, title, summary, body, attrs, aliases, evidence, confidence, base_rev, .. } => {
+            Self::Upsert {
+                key,
+                kind,
+                title,
+                summary,
+                body,
+                attrs,
+                aliases,
+                evidence,
+                confidence,
+                base_rev,
+            }
+            | Self::Supersede {
+                key,
+                kind,
+                title,
+                summary,
+                body,
+                attrs,
+                aliases,
+                evidence,
+                confidence,
+                base_rev,
+                ..
+            } => {
                 validate_key(key, Some(*kind))?;
                 if *base_rev < 0 {
                     return Err(invalid("base_rev must be nonnegative"));
@@ -183,18 +212,50 @@ impl CnfRecord {
                 if let Self::Supersede { supersedes, .. } = self {
                     validate_pair(key, supersedes)?;
                 }
-                validate_content(Some(title), Some(summary), body.as_deref(), Some(attrs), Some(aliases), *confidence)?;
+                validate_content(
+                    Some(title),
+                    Some(summary),
+                    body.as_deref(),
+                    Some(attrs),
+                    Some(aliases),
+                    *confidence,
+                )?;
                 validate_evidence(evidence)?;
             }
-            Self::Patch { key, title, summary, body, clear_body, attrs, aliases, evidence, confidence, base_rev } => {
+            Self::Patch {
+                key,
+                title,
+                summary,
+                body,
+                clear_body,
+                attrs,
+                aliases,
+                evidence,
+                confidence,
+                base_rev,
+            } => {
                 validate_key(key, None)?;
                 if *base_rev < 1 || (*clear_body && body.is_some()) {
-                    return Err(invalid("patch requires a positive base_rev and cannot both set and clear body"));
+                    return Err(invalid(
+                        "patch requires a positive base_rev and cannot both set and clear body",
+                    ));
                 }
-                validate_content(title.as_deref(), summary.as_deref(), body.as_deref(), attrs.as_ref(), aliases.as_deref(), *confidence)?;
+                validate_content(
+                    title.as_deref(),
+                    summary.as_deref(),
+                    body.as_deref(),
+                    attrs.as_ref(),
+                    aliases.as_deref(),
+                    *confidence,
+                )?;
                 validate_evidence(evidence)?;
             }
-            Self::Retire { key, reason, evidence, base_rev } => {
+            Self::Retire {
+                key,
+                reason,
+                evidence,
+                base_rev,
+            } => {
                 validate_key(key, None)?;
                 if *base_rev < 1 {
                     return Err(invalid("retire requires a positive base_rev"));
@@ -204,12 +265,20 @@ impl CnfRecord {
                 }
                 validate_evidence(evidence)?;
             }
-            Self::Link { from, to, evidence, confidence, .. } => {
+            Self::Link {
+                from,
+                to,
+                evidence,
+                confidence,
+                ..
+            } => {
                 validate_pair(from, to)?;
                 validate_confidence(*confidence)?;
                 validate_evidence(evidence)?;
             }
-            Self::Unlink { from, to, evidence, .. } => {
+            Self::Unlink {
+                from, to, evidence, ..
+            } => {
                 validate_pair(from, to)?;
                 validate_evidence(evidence)?;
             }
@@ -233,10 +302,18 @@ impl CnfRecord {
             Self::Upsert { key, base_rev, .. }
             | Self::Patch { key, base_rev, .. }
             | Self::Retire { key, base_rev, .. } => [Some((key, *base_rev as u64)), None],
-            Self::Supersede { key, supersedes, base_rev, .. } => {
-                [Some((supersedes, 1)), (*base_rev > 0).then_some((key, *base_rev as u64))]
+            Self::Supersede {
+                key,
+                supersedes,
+                base_rev,
+                ..
+            } => [
+                Some((supersedes, 1)),
+                (*base_rev > 0).then_some((key, *base_rev as u64)),
+            ],
+            Self::Link { from, to, .. } | Self::Unlink { from, to, .. } => {
+                [Some((from, 1)), Some((to, 1))]
             }
-            Self::Link { from, to, .. } | Self::Unlink { from, to, .. } => [Some((from, 1)), Some((to, 1))],
         }
     }
 }
@@ -249,12 +326,20 @@ pub fn key_from_title(topic: &str, kind: NodeKind, title: &str) -> Result<String
     validate_text(title, LIMITS.max_node_title_chars, true)?;
     let title = title.trim();
     let words = title.split(|character: char| !character.is_ascii_alphanumeric());
-    let mut slug = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-").to_ascii_lowercase();
+    let mut slug = words
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
     if slug.len() > 64 || slug.is_empty() || !title.is_ascii() {
         let hash = format!("{:x}", Sha256::digest(title.to_lowercase().as_bytes()));
         slug.truncate(47);
         let prefix = slug.trim_end_matches('-');
-        slug = format!("{}-{}", if prefix.is_empty() { "title" } else { prefix }, &hash[..16]);
+        slug = format!(
+            "{}-{}",
+            if prefix.is_empty() { "title" } else { prefix },
+            &hash[..16]
+        );
     }
     Ok(format!("{topic}/{}/{slug}", kind.as_str()))
 }
@@ -265,7 +350,9 @@ fn invalid(message: impl Into<String>) -> MpwError {
 
 fn valid_slug(slug: &str) -> bool {
     (1..=64).contains(&slug.len())
-        && slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 fn validate_key(key: &str, expected: Option<NodeKind>) -> Result<()> {
@@ -273,7 +360,19 @@ fn validate_key(key: &str, expected: Option<NodeKind>) -> Result<()> {
     let topic = parts.next();
     let kind = parts.next();
     let known = kind.is_some_and(|kind| {
-        matches!(kind, "topic" | "entity" | "concept" | "decision" | "fact" | "question" | "task" | "event" | "artifact" | "rule")
+        matches!(
+            kind,
+            "topic"
+                | "entity"
+                | "concept"
+                | "decision"
+                | "fact"
+                | "question"
+                | "task"
+                | "event"
+                | "artifact"
+                | "rule"
+        )
     });
     if !known
         || expected.is_some_and(|expected| kind != Some(expected.as_str()))
@@ -281,7 +380,9 @@ fn validate_key(key: &str, expected: Option<NodeKind>) -> Result<()> {
         || !parts.next().is_some_and(valid_slug)
         || parts.next().is_some()
     {
-        return Err(invalid(format!("invalid CNF key or kind mismatch: {key:?}")));
+        return Err(invalid(format!(
+            "invalid CNF key or kind mismatch: {key:?}"
+        )));
     }
     Ok(())
 }
@@ -334,10 +435,13 @@ fn validate_content(
             let mut bytes = key.bytes();
             let valid_key = key.len() <= 48
                 && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-                && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+                && bytes
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
             let valid_value = match value {
                 Value::Bool(_) | Value::Number(_) => true,
-                Value::String(value) => value.chars().count() <= 512 && !value.chars().any(char::is_control),
+                Value::String(value) => {
+                    value.chars().count() <= 512 && !value.chars().any(char::is_control)
+                }
                 _ => false,
             };
             if !valid_key || !valid_value {
@@ -364,7 +468,10 @@ fn validate_confidence(confidence: Option<f64>) -> Result<()> {
 }
 
 fn valid_hex(hex: &str) -> bool {
-    hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn validate_evidence(evidence: &[Evidence]) -> Result<()> {
@@ -377,9 +484,15 @@ fn validate_evidence(evidence: &[Evidence]) -> Result<()> {
             || item.msg < 0
             || item.span[0] < 0
             || item.span[1] <= item.span[0]
-            || !item.sha.strip_prefix("b3:").or_else(|| item.sha.strip_prefix("sha256:")).is_some_and(valid_hex)
+            || !item
+                .sha
+                .strip_prefix("b3:")
+                .or_else(|| item.sha.strip_prefix("sha256:"))
+                .is_some_and(valid_hex)
             || item.quote.as_ref().is_some_and(|quote| {
-                quote.is_empty() || quote.len() > LIMITS.max_evidence_quote_bytes || quote.contains('\0')
+                quote.is_empty()
+                    || quote.len() > LIMITS.max_evidence_quote_bytes
+                    || quote.contains('\0')
             })
             || !seen.insert((&item.src, item.msg, item.span, &item.sha))
         {
