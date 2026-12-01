@@ -1,11 +1,10 @@
 //! CLI frontend (`mpw`) for agents and human operators.
 //!
-//! WP01 provides bootstrap metadata and health inspection (`version`, `health`).
-//! Subcommands `verify` (`WP02`), `task`/`rule`/`ask` (`WP06`), and `daemon`
-//! (`WP08`) are reserved and return explicit `MPW_NOT_IMPLEMENTED` errors.
+//! Task and daemon operations are reserved for WP06 and WP08.
 
-use mpw_core::{bootstrap_manifest, MpwError, Result};
+use mpw_core::{bootstrap_manifest, op_log, MpwError, Result};
 use mpw_daemon::{DaemonConfig, DaemonService};
+use std::path::Path;
 
 /// Crate version compiled from `Cargo.toml`.
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -19,10 +18,13 @@ USAGE:
 COMMANDS:
   version [--json]   Show CLI version and pinned CNF format metadata
   health  [--json]   Show local daemon bootstrap configuration and port readiness
+  verify --base <commit> [--project <dir>]
+                     Verify log prefixes, CNF records, references, and views
+  views generate [--project <dir>]
+                     Regenerate Markdown from validated operation logs
   help               Show this help message
 
 PLANNED COMMANDS:
-  verify             Verify append-only CNF op logs and views (MPW-WP02)
   task               Claim, checkpoint, and complete tasks (MPW-WP06)
   rule               Inspect and propose rule-chain clauses (MPW-WP06)
   ask                Send an agent question via daemon inbox (MPW-WP06)
@@ -65,9 +67,21 @@ where
             serde_json::to_string_pretty(&service.health())
                 .map_err(|err| MpwError::ContractViolation(err.to_string()))
         }
-        ["verify", ..] => Err(MpwError::NotImplemented(
-            "`mpw verify` will be implemented in MPW-WP02".into(),
+        ["verify", "--help" | "-h"] => Ok("Usage: mpw verify --base <commit> [--project <dir>]".into()),
+        ["verify", "--base", base] | ["verify", "--base", base, "--project", _] => {
+            let root = tail.get(4).copied().unwrap_or(".");
+            let report = op_log::verify(Path::new(root), base)?;
+            Ok(format!("Verified {} sessions, {} records", report.sessions, report.records))
+        }
+        ["verify", ..] => Err(MpwError::InvalidInput(
+            "usage: mpw verify --base <commit> [--project <dir>]".into(),
         )),
+        ["views", "generate"] | ["views", "generate", "--project", _] => {
+            let root = tail.get(3).copied().unwrap_or(".");
+            let report = op_log::generate_views(Path::new(root))?;
+            Ok(format!("Generated {} session views from {} records", report.sessions, report.records))
+        }
+        ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
         ["task", ..] | ["rule", ..] | ["ask", ..] => Err(MpwError::NotImplemented(format!(
             "`mpw {}` will be implemented in MPW-WP06",
             tail[0]
@@ -104,7 +118,7 @@ mod tests {
 
     #[test]
     fn planned_commands_report_not_implemented() {
-        let err = execute(["mpw", "verify"]).expect_err("verify is planned for WP02");
+        let err = execute(["mpw", "task"]).expect_err("task is planned for WP06");
         assert_eq!(err.code(), "MPW_NOT_IMPLEMENTED");
     }
 

@@ -1,12 +1,14 @@
 //! Core domain, format pin, and architectural ports for Mind Place Workstation (MPW).
 //!
-//! Subsequent work packages add the CNF record schema & verify gate (`WP02`),
-//! SQLite store & lane engine (`WP03`), claims & leases (`WP04`), context
+//! Subsequent work packages add the SQLite store & lane engine (`WP03`),
+//! claims & leases (`WP04`), context
 //! compiler (`WP07`), and ledger/eviction (`WP10`/`WP14`).
 
 pub mod error;
 pub mod format;
+pub mod op_log;
 pub mod ports;
+pub mod record;
 
 pub use error::{MpwError, Result};
 pub use format::{pinned_cnf_format, CnfLimits, FormatPin, CNF_DIALECT_VERSION, CNF_SPEC_VERSION};

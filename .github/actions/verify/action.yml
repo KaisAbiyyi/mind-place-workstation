@@ -1,0 +1,16 @@
+name: Verify MPW project
+description: Validate append-only CNF logs and their generated Markdown against a committed baseline.
+inputs:
+  base:
+    description: Git commit containing the previous authoritative logs
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MPW_VERIFY_BASE: ${{ inputs.base }}
+      run: |
+        rustup toolchain install 1.90.0 --profile minimal --no-self-update
+        cargo +1.90.0 run --locked --quiet --manifest-path "$GITHUB_ACTION_PATH/../../../Cargo.toml" -p mpw-cli -- \
+          verify --base "$MPW_VERIFY_BASE" --project "$GITHUB_WORKSPACE"
