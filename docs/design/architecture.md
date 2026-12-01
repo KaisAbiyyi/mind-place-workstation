@@ -9,6 +9,7 @@ mind-place-workstation/
   crates/mpw-core     # format, op log, ingest gate, lane dari DAG, compiler, ledger
   crates/mpw-daemon   # API lokal, runner/PTY, endpoint hooks, notifikasi
   crates/mpw-cli      # `mpw` untuk agent dan manusia
+  crates/mpw-github   # mirror state volatil ke GitHub Issues, tarik status PR
   ui/                 # modul TS: mount(el, client)
   app/                # shell Tauri standalone (tipis)
   conformance/        # contract test untuk adapter
