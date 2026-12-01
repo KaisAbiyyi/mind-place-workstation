@@ -40,7 +40,7 @@ impl NodeKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Relation {
     PartOf,
@@ -52,6 +52,37 @@ pub enum Relation {
     DecidedIn,
     Mentions,
     RelatedTo,
+}
+
+impl Relation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PartOf => "part_of",
+            Self::About => "about",
+            Self::DependsOn => "depends_on",
+            Self::Supports => "supports",
+            Self::Contradicts => "contradicts",
+            Self::Supersedes => "supersedes",
+            Self::DecidedIn => "decided_in",
+            Self::Mentions => "mentions",
+            Self::RelatedTo => "related_to",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "part_of" => Self::PartOf,
+            "about" => Self::About,
+            "depends_on" => Self::DependsOn,
+            "supports" => Self::Supports,
+            "contradicts" => Self::Contradicts,
+            "supersedes" => Self::Supersedes,
+            "decided_in" => Self::DecidedIn,
+            "mentions" => Self::Mentions,
+            "related_to" => Self::RelatedTo,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

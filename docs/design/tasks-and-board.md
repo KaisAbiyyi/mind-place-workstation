@@ -19,6 +19,13 @@ Lane dihitung dari DAG mengikuti aturan board Projects:
 
 Tampilan maksimal 5 per lane, urut importance dari planner lalu tanggal tertua, dengan tombol *load more*.
 
+Aturan yang diterapkan lane engine (`mpw-core::lanes`, WP03):
+
+- **Now:** task bukan `done`/`backlog` yang semua prasyaratnya `done`. Task `blocked` yang prasyaratnya sudah selesai dihitung siap.
+- **Up Next:** hanya task `blocked` yang menjadi direct successor minimal satu task di Now, dan prasyarat lainnya sudah `done` atau di Now.
+- **Last Done:** paling banyak 5 task paling baru selesai (`completed`).
+- Prasyarat yang tidak ada (retired) tidak memblokir. Now dan Up Next memakai paging `offset` + `limit` (default 5).
+
 ## Claim
 
 Claim atomik: lease + heartbeat + fencing token (dispatch id). Lease habis → task kembali Ready, reclaim tercatat.

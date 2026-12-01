@@ -1,20 +1,26 @@
 //! Core domain, format pin, and architectural ports for Mind Place Workstation (MPW).
 //!
-//! Subsequent work packages add the SQLite store & lane engine (`WP03`),
-//! claims & leases (`WP04`), context
+//! `WP03` adds the SQLite index ([`store`]), the deterministic log projection
+//! ([`projection`]), the effective ruleset and rule chain ([`ruleset`]), and the board lane
+//! engine ([`lanes`]). Later work packages add claims & leases (`WP04`), the context
 //! compiler (`WP07`), and ledger/eviction (`WP10`/`WP14`).
 
 pub mod error;
 pub mod format;
+pub mod lanes;
 pub mod op_log;
 pub mod ports;
+pub mod projection;
 pub mod record;
+pub mod ruleset;
+pub mod store;
 
 pub use error::{MpwError, Result};
 pub use format::{pinned_cnf_format, CnfLimits, FormatPin, CNF_DIALECT_VERSION, CNF_SPEC_VERSION};
 pub use ports::{
     ArchivePort, LlmClient, MemoryPort, Notifier, PortHealth, PortKind, Runner, Store,
 };
+pub use store::SqliteStore;
 
 use serde::Serialize;
 

@@ -118,3 +118,10 @@ fn conformance_rejects_empty_adapter_name_and_unhealthy_ports() {
     assert!(!err_res.passed);
     assert!(err_res.message.contains("MPW_UNAVAILABLE"));
 }
+
+#[test]
+fn sqlite_store_passes_the_store_port_check() {
+    let store = mpw_core::SqliteStore::open_in_memory().expect("in-memory index");
+    let result = verify_store_port(&store);
+    assert!(result.passed, "{}", result.message);
+}

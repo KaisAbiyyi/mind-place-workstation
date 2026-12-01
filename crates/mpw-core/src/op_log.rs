@@ -29,6 +29,38 @@ struct SessionLog {
 
 type Logs = BTreeMap<String, SessionLog>;
 
+/// One validated record with its position in the project log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoggedRecord {
+    pub session: String,
+    /// 1-based line number inside the session file.
+    pub line: usize,
+    pub record: CnfRecord,
+}
+
+/// Reads every session log in canonical order: session ULID ascending, then line ascending.
+///
+/// The records are parsed and cross-session references are validated, so a caller can
+/// project them without re-checking the log. This does not compare against a Git baseline;
+/// use [`verify`] for the append-only check.
+pub fn read_records(root: &Path) -> Result<Vec<LoggedRecord>> {
+    let logs = load_logs(root)?;
+    validate_parents(&logs)?;
+    Ok(logs
+        .into_iter()
+        .flat_map(|(session, log)| {
+            log.records
+                .into_iter()
+                .enumerate()
+                .map(move |(index, record)| LoggedRecord {
+                    session: session.clone(),
+                    line: index + 1,
+                    record,
+                })
+        })
+        .collect())
+}
+
 /// Appends one batch to its session. Verify the repository to check references across sessions.
 pub fn append_records(root: &Path, session: &str, records: &[CnfRecord]) -> Result<()> {
     if !valid_session(session) {
