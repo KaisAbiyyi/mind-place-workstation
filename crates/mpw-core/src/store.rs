@@ -371,17 +371,20 @@ impl SqliteStore {
     /// the keys of tasks ignored for lacking a valid `status` attr.
     pub fn lanes(&self, project: &str) -> Result<(LaneSet, Vec<String>)> {
         let (tasks, ignored) = self.board_tasks()?;
-        let mut lanes = lanes::compute(&tasks);
-        let in_project: BTreeMap<&str, bool> = tasks
-            .iter()
-            .map(|task| (task.key.as_str(), task.project == project))
-            .collect();
-        lanes.retain(|key| in_project.get(key).copied().unwrap_or(false));
-        let ignored = ignored
-            .into_iter()
-            .filter(|key| projection::project_of(key) == project)
-            .collect();
-        Ok((lanes, ignored))
+        Ok(project_lanes(
+            project,
+            &tasks,
+            lanes::compute(&tasks),
+            ignored,
+        ))
+    }
+
+    /// Runs several reads against one snapshot of the index.
+    pub(crate) fn snapshot<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction().map_err(db_error)?;
+        let value = read()?;
+        tx.commit().map_err(db_error)?;
+        Ok(value)
     }
 
     /// One page of one lane, with task details. Use `offset` for "load more".
@@ -422,7 +425,7 @@ impl SqliteStore {
     }
 
     /// All live tasks with their prerequisites, plus keys ignored for a missing status.
-    fn board_tasks(&self) -> Result<(Vec<TaskNode>, Vec<String>)> {
+    pub(crate) fn board_tasks(&self) -> Result<(Vec<TaskNode>, Vec<String>)> {
         let mut statement = self
             .conn
             .prepare(&format!(
@@ -464,6 +467,25 @@ impl Store for SqliteStore {
             .map_err(db_error)?;
         Ok(PortHealth::ready(PortKind::Store, self.adapter_name()))
     }
+}
+
+/// Narrows lanes computed over all tasks, and the ignored keys, to one project.
+pub(crate) fn project_lanes(
+    project: &str,
+    tasks: &[TaskNode],
+    mut lanes: LaneSet,
+    ignored: Vec<String>,
+) -> (LaneSet, Vec<String>) {
+    let in_project: BTreeMap<&str, bool> = tasks
+        .iter()
+        .map(|task| (task.key.as_str(), task.project == project))
+        .collect();
+    lanes.retain(|key| in_project.get(key).copied().unwrap_or(false));
+    let ignored = ignored
+        .into_iter()
+        .filter(|key| projection::project_of(key) == project)
+        .collect();
+    (lanes, ignored)
 }
 
 const NODE_COLUMNS: &str = "key, project, kind, title, summary, body, attrs, aliases, confidence, \

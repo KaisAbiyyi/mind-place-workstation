@@ -20,6 +20,18 @@ pub enum MpwError {
     /// Required adapter or local runtime dependency is currently unavailable.
     #[error("unavailable: {0}")]
     Unavailable(String),
+
+    /// A task cannot be claimed now: not ready, already held, or waiting on prerequisites.
+    #[error("not claimable: {0}")]
+    NotClaimable(String),
+
+    /// A report named a dispatch that is not the task's current one (fencing).
+    #[error("stale dispatch: {0}")]
+    StaleDispatch(String),
+
+    /// The task status machine does not allow this change.
+    #[error("illegal transition: {0}")]
+    IllegalTransition(String),
 }
 
 impl MpwError {
@@ -30,6 +42,9 @@ impl MpwError {
             Self::NotImplemented(_) => "MPW_NOT_IMPLEMENTED",
             Self::ContractViolation(_) => "MPW_CONTRACT_VIOLATION",
             Self::Unavailable(_) => "MPW_UNAVAILABLE",
+            Self::NotClaimable(_) => "MPW_NOT_CLAIMABLE",
+            Self::StaleDispatch(_) => "MPW_STALE_DISPATCH",
+            Self::IllegalTransition(_) => "MPW_ILLEGAL_TRANSITION",
         }
     }
 }
@@ -56,5 +71,17 @@ mod tests {
             "MPW_CONTRACT_VIOLATION"
         );
         assert_eq!(MpwError::Unavailable("x".into()).code(), "MPW_UNAVAILABLE");
+        assert_eq!(
+            MpwError::NotClaimable("x".into()).code(),
+            "MPW_NOT_CLAIMABLE"
+        );
+        assert_eq!(
+            MpwError::StaleDispatch("x".into()).code(),
+            "MPW_STALE_DISPATCH"
+        );
+        assert_eq!(
+            MpwError::IllegalTransition("x".into()).code(),
+            "MPW_ILLEGAL_TRANSITION"
+        );
     }
 }
