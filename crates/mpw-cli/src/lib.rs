@@ -1,6 +1,13 @@
 //! CLI frontend (`mpw`) for agents and human operators.
 //!
-//! Task and daemon operations are reserved for WP06 and WP08.
+//! `WP06` adds the task and rule commands and the worker contract. The CLI works on the
+//! project files and local claim database directly; the daemon arrives with `WP08`.
+
+mod args;
+mod context;
+mod render;
+mod rule;
+mod task;
 
 use mpw_core::{bootstrap_manifest, op_log, MpwError, Result};
 use mpw_daemon::{DaemonConfig, DaemonService};
@@ -10,7 +17,7 @@ use std::path::Path;
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const HELP_TEXT: &str = "\
-mpw — Mind Place Workstation CLI (bootstrap)
+mpw — Mind Place Workstation CLI
 
 USAGE:
   mpw <COMMAND> [OPTIONS]
@@ -22,14 +29,36 @@ COMMANDS:
                      Verify log prefixes, CNF records, references, and views
   views generate [--project <dir>]
                      Regenerate Markdown from validated operation logs
+  task <command>     List, claim, checkpoint and report tasks (`mpw task --help`)
+  rule <command>     Show effective rules and propose changes (`mpw rule --help`)
+  ask <task> <question> --dispatch <id>
+                     Ask a person a question (same as `mpw task ask`)
+  guide              Show the worker contract for agents
   help               Show this help message
 
 PLANNED COMMANDS:
-  task               Claim, checkpoint, and complete tasks (MPW-WP06)
-  rule               Inspect and propose rule-chain clauses (MPW-WP06)
-  ask                Send an agent question via daemon inbox (MPW-WP06)
   daemon             Run the local workstation daemon (MPW-WP08)
 ";
+
+const GUIDE: &str = include_str!("guide.md");
+
+/// Whether errors should be reported as JSON: `--json` before any `--` separator.
+pub fn wants_json<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter()
+        .map(AsRef::as_ref)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--json")
+}
+
+/// Renders an error for stderr, safe to print on a terminal.
+pub fn error_report(err: &MpwError, json: bool) -> String {
+    if json {
+        serde_json::json!({ "error": { "code": err.code(), "message": err.to_string() } })
+            .to_string()
+    } else {
+        format!("error [{}]: {}", err.code(), render::line(&err.to_string()))
+    }
+}
 
 /// Parses and executes CLI arguments without performing process exit.
 pub fn execute<I, S>(args: I) -> Result<String>
@@ -90,10 +119,17 @@ where
             ))
         }
         ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
-        ["task", ..] | ["rule", ..] | ["ask", ..] => Err(MpwError::NotImplemented(format!(
-            "`mpw {}` will be implemented in MPW-WP06",
-            tail[0]
-        ))),
+        ["task", ..] => task::run(&items[2..]),
+        ["rule", ..] => rule::run(&items[2..]),
+        ["ask", ..] => {
+            let mut args = args::Args::parse(&items[2..])?;
+            if args.help {
+                Ok(task::HELP.to_string())
+            } else {
+                task::ask(&mut args)
+            }
+        }
+        ["guide"] => Ok(GUIDE.trim_end().to_string()),
         ["daemon", ..] => Err(MpwError::NotImplemented(
             "`mpw daemon` will be implemented in MPW-WP08".into(),
         )),
@@ -126,8 +162,34 @@ mod tests {
 
     #[test]
     fn planned_commands_report_not_implemented() {
-        let err = execute(["mpw", "task"]).expect_err("task is planned for WP06");
+        let err = execute(["mpw", "daemon"]).expect_err("daemon is planned for WP08");
         assert_eq!(err.code(), "MPW_NOT_IMPLEMENTED");
+    }
+
+    #[test]
+    fn task_and_rule_help_need_no_project() {
+        for command in [&["mpw", "task"][..], &["mpw", "ask", "--help"]] {
+            assert!(execute(command.iter().copied())
+                .unwrap()
+                .contains("claim <task>"));
+        }
+        assert!(execute(["mpw", "rule", "--help"])
+            .unwrap()
+            .contains("propose"));
+        assert!(execute(["mpw", "guide"]).unwrap().contains("exactly once"));
+    }
+
+    #[test]
+    fn json_errors_are_requested_only_before_the_separator() {
+        assert!(wants_json(&["mpw", "task", "list", "--json"]));
+        assert!(!wants_json(&["mpw", "ask", "--", "--json"]));
+        let err = MpwError::StaleDispatch("x\u{1b}".into());
+        assert_eq!(
+            error_report(&err, false),
+            "error [MPW_STALE_DISPATCH]: stale dispatch: x "
+        );
+        let value: serde_json::Value = serde_json::from_str(&error_report(&err, true)).unwrap();
+        assert_eq!(value["error"]["code"], "MPW_STALE_DISPATCH");
     }
 
     #[test]

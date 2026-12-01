@@ -3,8 +3,8 @@
 //! `WP03` adds the SQLite index ([`store`]), the deterministic log projection
 //! ([`projection`]), the effective ruleset and rule chain ([`ruleset`]), and the board lane
 //! engine ([`lanes`]). `WP04` adds the task status machine ([`status`]) and claims with
-//! leases and fencing ([`claims`]). Later work packages add the context compiler (`WP07`)
-//! and ledger/eviction (`WP10`/`WP14`).
+//! leases and fencing ([`claims`]). `WP06` adds the worker contract ([`worker`]). Later
+//! work packages add the context compiler (`WP07`) and ledger/eviction (`WP10`/`WP14`).
 
 pub mod claims;
 pub mod error;
@@ -17,6 +17,7 @@ pub mod record;
 pub mod ruleset;
 pub mod status;
 pub mod store;
+pub mod worker;
 
 pub use claims::ClaimStore;
 pub use error::{MpwError, Result};

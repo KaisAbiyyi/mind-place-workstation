@@ -40,8 +40,8 @@ pub const MAX_LEASE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const SCHEMA_VERSION: i32 = 1;
 const CLAIMS_FILE: &str = ".mindplace/runtime/claims.sqlite3";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_OWNER_BYTES: usize = 500;
-const MAX_NOTE_BYTES: usize = 2_000;
+pub(crate) const MAX_OWNER_BYTES: usize = 500;
+pub(crate) const MAX_NOTE_BYTES: usize = 2_000;
 /// Actor recorded on transitions made by the engine itself.
 const ENGINE_ACTOR: &str = "mpw";
 
@@ -188,15 +188,15 @@ pub struct Reclaim {
 
 /// The local, volatile claim database of one project root.
 pub struct ClaimStore {
-    conn: Connection,
-    clock: Box<dyn Clock>,
+    pub(crate) conn: Connection,
+    pub(crate) clock: Box<dyn Clock>,
 }
 
-fn db_error(err: rusqlite::Error) -> MpwError {
+pub(crate) fn db_error(err: rusqlite::Error) -> MpwError {
     MpwError::Unavailable(format!("claims sqlite: {err}"))
 }
 
-fn immediate(conn: &mut Connection) -> Result<Transaction<'_>> {
+pub(crate) fn immediate(conn: &mut Connection) -> Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)
 }
@@ -244,6 +244,7 @@ impl ClaimStore {
             )));
         }
         tx.execute_batch(SCHEMA).map_err(db_error)?;
+        tx.execute_batch(crate::worker::SCHEMA).map_err(db_error)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
@@ -327,33 +328,24 @@ impl ClaimStore {
 
     /// Extends the lease of the current dispatch. Returns the new expiry.
     pub fn heartbeat(&mut self, task: &str, dispatch: &DispatchId) -> Result<i64> {
-        let tx = immediate(&mut self.conn)?;
-        let now = self.clock.now_ms();
-        expire_if_due(&tx, task, now)?;
-        let checked = current_state(&tx, task, dispatch).and_then(|(state, held)| {
-            if holds_lease(state.status) {
-                Ok((state, held))
-            } else {
-                Err(MpwError::IllegalTransition(format!(
-                    "{task} holds no lease while {}",
-                    state.status.as_str()
-                )))
-            }
-        });
-        let (mut state, held) = match checked {
-            Ok(current) => current,
-            Err(refusal) => {
-                tx.commit().map_err(db_error)?;
-                return Err(refusal);
-            }
-        };
-        let expires = now.saturating_add(held.ttl_ms);
-        state.lease_expires_at_ms = Some(expires);
-        state.updated_at_ms = now;
-        write_state(&tx, &state)?;
-        touch_dispatch(&tx, dispatch, now)?;
-        tx.commit().map_err(db_error)?;
-        Ok(expires)
+        self.held_call(
+            task,
+            dispatch,
+            |state| {
+                if holds_lease(state.status) {
+                    Ok(())
+                } else {
+                    Err(MpwError::IllegalTransition(format!(
+                        "{task} holds no lease while {}",
+                        state.status.as_str()
+                    )))
+                }
+            },
+            |conn, mut state, held, now| {
+                renew_lease(conn, &mut state, held, now)?;
+                Ok(now.saturating_add(held.ttl_ms))
+            },
+        )
     }
 
     /// `claimed → in_progress`: the session reports it is working.
@@ -554,11 +546,32 @@ impl ClaimStore {
         note: Option<&str>,
     ) -> Result<TaskState> {
         check_note(note)?;
+        self.held_call(
+            task,
+            dispatch,
+            |state| transition.apply(state.status).map(drop),
+            |conn, state, held, now| {
+                let actor = actor.unwrap_or(&held.owner);
+                advance(conn, state, held, transition, actor, note, now)
+            },
+        )
+    }
+
+    /// Runs `apply` in one write transaction, only when `dispatch` is the current one and
+    /// `allow` accepts the task's state. `allow` must not write.
+    pub(crate) fn held_call<T>(
+        &mut self,
+        task: &str,
+        dispatch: &DispatchId,
+        allow: impl FnOnce(&TaskState) -> Result<()>,
+        apply: impl FnOnce(&Connection, TaskState, &Dispatch, i64) -> Result<T>,
+    ) -> Result<T> {
         let tx = immediate(&mut self.conn)?;
+        // Read the clock only once the write lock is held.
         let now = self.clock.now_ms();
         expire_if_due(&tx, task, now)?;
         let checked = current_state(&tx, task, dispatch).and_then(|(state, held)| {
-            transition.apply(state.status)?;
+            allow(&state)?;
             Ok((state, held))
         });
         let (state, held) = match checked {
@@ -569,10 +582,9 @@ impl ClaimStore {
                 return Err(refusal);
             }
         };
-        let actor = actor.unwrap_or(&held.owner);
-        let state = advance(&tx, state, &held, transition, actor, note, now)?;
+        let value = apply(&tx, state, &held, now)?;
         tx.commit().map_err(db_error)?;
-        Ok(state)
+        Ok(value)
     }
 }
 
@@ -685,7 +697,7 @@ fn overlay(tasks: &mut [TaskNode], states: &BTreeMap<String, TaskState>) {
     }
 }
 
-fn check_text(name: &str, value: &str, max_bytes: usize) -> Result<()> {
+pub(crate) fn check_text(name: &str, value: &str, max_bytes: usize) -> Result<()> {
     if value.trim().is_empty() || value.len() > max_bytes {
         return Err(MpwError::InvalidInput(format!(
             "{name} must be 1..={max_bytes} bytes and not blank"
@@ -731,7 +743,7 @@ fn current_state(
 }
 
 /// Applies a transition to a held task and records it.
-fn advance(
+pub(crate) fn advance(
     conn: &Connection,
     mut state: TaskState,
     held: &Dispatch,
@@ -806,6 +818,21 @@ fn expire_if_due(conn: &Connection, task: &str, now: i64) -> Result<Option<Recla
         last_heartbeat_ms: held.heartbeat_at_ms,
         note,
     }))
+}
+
+/// Records a sign of life: extends the lease when the status holds one.
+pub(crate) fn renew_lease(
+    conn: &Connection,
+    state: &mut TaskState,
+    held: &Dispatch,
+    now: i64,
+) -> Result<()> {
+    if holds_lease(state.status) {
+        state.lease_expires_at_ms = Some(now.saturating_add(held.ttl_ms));
+        state.updated_at_ms = now;
+        write_state(conn, state)?;
+    }
+    touch_dispatch(conn, &held.dispatch, now)
 }
 
 fn touch_dispatch(conn: &Connection, dispatch: &DispatchId, now: i64) -> Result<()> {

@@ -3,13 +3,17 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match mpw_cli::execute(std::env::args()) {
+    let args: Vec<String> = std::env::args().collect();
+    match mpw_cli::execute(&args) {
         Ok(output) => {
             println!("{output}");
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("error [{}]: {err}", err.code());
+            eprintln!(
+                "{}",
+                mpw_cli::error_report(&err, mpw_cli::wants_json(&args))
+            );
             ExitCode::FAILURE
         }
     }
