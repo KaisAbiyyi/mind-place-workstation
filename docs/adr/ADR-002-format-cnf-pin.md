@@ -1,6 +1,6 @@
 # ADR-002: Format Data Dialek CNF dan Pinning Spesifikasi CNF v1
 
-- **Status:** Draft (memformalkan keputusan owner-approved *Mind Place Workstation (MPW) · Design & Plan* 2026-11-30; disusun di `MPW-WP01` oleh implementor Antigravity Gemini 4 Hydrogen dan menunggu adopsi planner/review & merge)
+- **Status:** Draft (pending planner adoption — memformalkan keputusan owner-approved *Mind Place Workstation (MPW) · Design & Plan* 2026-11-30; disusun di `MPW-WP01` oleh implementor Antigravity Gemini 4 Hydrogen, menunggu adopsi oleh model planner kelas Opus atau owner)
 - **Tanggal:** 2026-12-01
 - **Work Package:** [MPW-WP01](../work-packages/MPW-WP01.md) (#1)
 - **Rancangan Rujukan:** [Format data (§4)](../design/data-format.md), [Rule chain (§5)](../design/rule-chain.md), [Kontrak keselarasan (§2)](../design/alignment-contract.md)

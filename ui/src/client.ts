@@ -11,6 +11,14 @@ export function createHttpDaemonClient(
   fetchFn: typeof fetch = fetch,
 ): DaemonClient {
   const parsed = new URL(baseUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Refusing unsupported daemon URL protocol '${parsed.protocol}'; only http:/https: allowed`,
+    );
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error("Refusing daemon URL with embedded credentials");
+  }
   if (
     parsed.hostname !== "127.0.0.1" &&
     parsed.hostname !== "localhost" &&

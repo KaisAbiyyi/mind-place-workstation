@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// Canonical architectural port names defined by ADR-001.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "PascalCase")]
 pub enum PortKind {
     Store,
     MemoryPort,
@@ -118,5 +118,9 @@ mod tests {
                 "LlmClient"
             ]
         );
+        for port in PortKind::ALL {
+            let json = serde_json::to_value(port).expect("PortKind serializes");
+            assert_eq!(json.as_str(), Some(port.as_str()));
+        }
     }
 }

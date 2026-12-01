@@ -104,10 +104,18 @@ test("unmount before health resolution prevents stale DOM mutation", async () =>
   assert.equal(statusNode?.attributes["data-mpw-status"], "loading");
 });
 
-test("createHttpDaemonClient rejects non-loopback hosts", () => {
+test("createHttpDaemonClient rejects non-loopback hosts, invalid protocols, and credentials", () => {
   assert.throws(
     () => createHttpDaemonClient("http://example.com:7474"),
     /non-loopback/i,
+  );
+  assert.throws(
+    () => createHttpDaemonClient("ws://127.0.0.1:7474"),
+    /unsupported daemon URL protocol/i,
+  );
+  assert.throws(
+    () => createHttpDaemonClient("http://user:pass@127.0.0.1:7474"),
+    /embedded credentials/i,
   );
   const local = createHttpDaemonClient("http://127.0.0.1:7474");
   assert.equal(typeof local.health, "function");

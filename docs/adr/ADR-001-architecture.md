@@ -1,6 +1,6 @@
 # ADR-001: Arsitektur Daemon-First, Ports & Adapters, dan Kontrak Keselarasan dengan Mind Place
 
-- **Status:** Draft (memformalkan keputusan owner-approved *Mind Place Workstation (MPW) · Design & Plan* 2026-11-30; disusun di `MPW-WP01` oleh implementor Antigravity Gemini 4 Hydrogen dan menunggu adopsi planner/review & merge)
+- **Status:** Draft (pending planner adoption — memformalkan keputusan owner-approved *Mind Place Workstation (MPW) · Design & Plan* 2026-11-30; disusun di `MPW-WP01` oleh implementor Antigravity Gemini 4 Hydrogen, menunggu adopsi oleh model planner kelas Opus atau owner)
 - **Tanggal:** 2026-12-01
 - **Work Package:** [MPW-WP01](../work-packages/MPW-WP01.md) (#1)
 - **Rancangan Rujukan:** [Arsitektur (§3)](../design/architecture.md), [Kontrak keselarasan (§2)](../design/alignment-contract.md)
