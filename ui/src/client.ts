@@ -1,4 +1,11 @@
-import type { DaemonClient, DaemonHealth } from "./types.ts";
+import type {
+  DaemonClient,
+  DaemonHealth,
+  HomeView,
+  LaneName,
+  LanePage,
+  ProjectView,
+} from "./types.ts";
 
 /**
  * Creates a lightweight HTTP client targeting a loopback `mpw-daemon` URL.
@@ -32,15 +39,32 @@ export function createHttpDaemonClient(
 
   const normalizedBase = baseUrl.replace(/\/+$/, "");
 
-  return {
-    async health(): Promise<DaemonHealth> {
-      const response = await fetchFn(`${normalizedBase}/health`, {
-        headers: { accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(`Daemon health check failed with status ${response.status}`);
+  async function getJson<T>(path: string): Promise<T> {
+    const response = await fetchFn(`${normalizedBase}${path}`, {
+      headers: { accept: "application/json" },
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = (await response.json()) as { error?: { message?: string } };
+        detail = body.error?.message ?? "";
+      } catch {
+        // The body was not the daemon's error JSON; the status is enough.
       }
-      return (await response.json()) as DaemonHealth;
-    },
+      throw new Error(
+        `Daemon request ${path} failed with status ${response.status}${detail === "" ? "" : `: ${detail}`}`,
+      );
+    }
+    return (await response.json()) as T;
+  }
+
+  return {
+    health: () => getJson<DaemonHealth>("/health"),
+    home: () => getJson<HomeView>("/v1/home"),
+    project: (id: string) => getJson<ProjectView>(`/v1/projects/${encodeURIComponent(id)}`),
+    lane: (project: string, lane: LaneName, offset: number, limit: number) =>
+      getJson<LanePage>(
+        `/v1/projects/${encodeURIComponent(project)}/lanes/${lane}?offset=${Math.max(0, Math.trunc(offset))}&limit=${Math.max(1, Math.trunc(limit))}`,
+      ),
   };
 }

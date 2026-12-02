@@ -3,6 +3,9 @@
 //! Full HTTP/IPC endpoints, agent hooks, worktree dispatch, Stop-gate, and
 //! interactive PTY session hosting are implemented in `MPW-WP08` and `MPW-WP09`.
 
+pub mod board;
+pub mod http;
+
 use mpw_core::{bootstrap_manifest, MpwError, PortKind, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -41,7 +44,7 @@ impl DaemonConfig {
     }
 }
 
-fn validate_loopback_bind(addr: &str) -> Result<()> {
+pub(crate) fn validate_loopback_bind(addr: &str) -> Result<()> {
     let trimmed = addr.trim();
     if trimmed.is_empty() {
         return Err(MpwError::InvalidInput(
