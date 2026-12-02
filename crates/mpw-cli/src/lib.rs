@@ -4,6 +4,7 @@
 //! project files and local claim database directly; the daemon arrives with `WP08`.
 
 mod args;
+mod compile;
 mod context;
 mod import_cmd;
 mod render;
@@ -35,6 +36,7 @@ COMMANDS:
   ask <task> <question> --dispatch <id>
                      Ask a person a question (same as `mpw task ask`)
   import notion      Import a Notion project from its CSV export (`mpw import --help`)
+  context compile    Compile rules and a task into agent context (`mpw context --help`)
   guide              Show the worker contract for agents
   help               Show this help message
 
@@ -121,6 +123,7 @@ where
             ))
         }
         ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
+        ["context", ..] => compile::run(&items[2..]),
         ["task", ..] => task::run(&items[2..]),
         ["rule", ..] => rule::run(&items[2..]),
         ["import", ..] => import_cmd::run(&items[2..]),

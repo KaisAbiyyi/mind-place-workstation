@@ -17,7 +17,7 @@
 //!   it and a reviewer can judge against exactly that version.
 
 use crate::projection::{attr_str, Edge, Node};
-use crate::record::{NodeKind, Relation};
+use crate::record::{Attrs, NodeKind, Relation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +70,9 @@ pub struct EffectiveRule {
     pub summary: String,
     pub body: Option<String>,
     pub rev: u64,
+    /// The rule node's attrs, for the context compiler (`roles`, `paths`, `utility`, ...).
+    /// They are not part of the ruleset hash; `rev` covers every change to them.
+    pub attrs: Attrs,
 }
 
 /// The compiled ruleset an agent reads, plus the hash a claim pins.
@@ -182,6 +185,7 @@ pub fn effective_ruleset(
             summary: rule.node.summary.clone(),
             body: rule.node.body.clone(),
             rev: rule.node.rev,
+            attrs: rule.node.attrs.clone(),
         })
         .collect();
     rules.sort_by(|a, b| {
