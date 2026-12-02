@@ -4,6 +4,7 @@
 //! project files and local claim database directly; the daemon arrives with `WP08`.
 
 mod args;
+mod compile;
 mod context;
 mod render;
 mod rule;
@@ -33,6 +34,7 @@ COMMANDS:
   rule <command>     Show effective rules and propose changes (`mpw rule --help`)
   ask <task> <question> --dispatch <id>
                      Ask a person a question (same as `mpw task ask`)
+  context compile    Compile rules and a task into agent context (`mpw context --help`)
   guide              Show the worker contract for agents
   help               Show this help message
 
@@ -119,6 +121,7 @@ where
             ))
         }
         ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
+        ["context", ..] => compile::run(&items[2..]),
         ["task", ..] => task::run(&items[2..]),
         ["rule", ..] => rule::run(&items[2..]),
         ["ask", ..] => {
