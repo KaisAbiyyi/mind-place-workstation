@@ -50,7 +50,7 @@ impl Session {
     }
 }
 
-fn locate(given: Option<&Path>, current: &Path) -> Result<PathBuf> {
+pub(crate) fn locate(given: Option<&Path>, current: &Path) -> Result<PathBuf> {
     let start = given.unwrap_or(current);
     if !start.is_dir() {
         return Err(usage(format!("{} is not a directory", start.display())));

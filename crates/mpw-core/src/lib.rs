@@ -7,7 +7,9 @@
 //! `WP07` adds the context compiler ([`compiler`]) and its writer ([`materialize`]). Later
 //! work packages add the ledger and eviction (`WP10`/`WP14`).
 
+mod acceptance;
 pub mod claims;
+pub use acceptance::{AcceptanceCheck, AcceptanceGate};
 pub mod compiler;
 pub mod error;
 pub mod format;

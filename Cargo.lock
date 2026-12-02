@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "mpw-core",
  "mpw-daemon",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -254,9 +255,11 @@ dependencies = [
 name = "mpw-daemon"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "mpw-core",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

@@ -24,7 +24,7 @@ use crate::lanes::{self, LaneSet, TaskNode, TaskStatus};
 use crate::record::NodeKind;
 use crate::status::{holds_dispatch, holds_lease, Transition};
 use crate::store::{self, SqliteStore};
-use crate::{MpwError, Result};
+use crate::{AcceptanceGate, MpwError, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS dispatches (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_dispatch_per_task
     ON dispatches (task) WHERE ended_at_ms IS NULL;
+CREATE TABLE IF NOT EXISTS dispatch_acceptance (
+    dispatch_id TEXT PRIMARY KEY REFERENCES dispatches(id),
+    gate        TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS task_state (
     task                TEXT PRIMARY KEY,
     status              TEXT NOT NULL,
@@ -263,6 +267,32 @@ impl ClaimStore {
         owner: &str,
         ttl_ms: i64,
     ) -> Result<Claim> {
+        self.claim_inner(index, task, owner, ttl_ms, None)
+    }
+
+    /// Claims and pins the daemon's acceptance gate in the same transaction.
+    pub fn claim_with_acceptance(
+        &mut self,
+        index: &SqliteStore,
+        task: &str,
+        owner: &str,
+        ttl_ms: i64,
+        gate: &AcceptanceGate,
+    ) -> Result<Claim> {
+        gate.validate()?;
+        let encoded = serde_json::to_string(gate)
+            .map_err(|err| MpwError::InvalidInput(format!("acceptance gate: {err}")))?;
+        self.claim_inner(index, task, owner, ttl_ms, Some(&encoded))
+    }
+
+    fn claim_inner(
+        &mut self,
+        index: &SqliteStore,
+        task: &str,
+        owner: &str,
+        ttl_ms: i64,
+        acceptance: Option<&str>,
+    ) -> Result<Claim> {
         check_text("owner", owner, MAX_OWNER_BYTES)?;
         if !(MIN_LEASE_TTL_MS..=MAX_LEASE_TTL_MS).contains(&ttl_ms) {
             return Err(MpwError::InvalidInput(format!(
@@ -297,6 +327,13 @@ impl ClaimStore {
             )
             .map_err(db_error)?,
         );
+        if let Some(acceptance) = acceptance {
+            tx.execute(
+                "INSERT INTO dispatch_acceptance (dispatch_id, gate) VALUES (?1, ?2)",
+                params![dispatch.as_str(), acceptance],
+            )
+            .map_err(db_error)?;
+        }
         let state = TaskState {
             task: task.to_owned(),
             status: Transition::Claim.apply(TaskStatus::Ready)?,
@@ -496,6 +533,11 @@ impl ClaimStore {
     /// Looks up a dispatch, open or ended. A reviewer reads the pinned ruleset hash here.
     pub fn dispatch(&self, dispatch: &DispatchId) -> Result<Option<Dispatch>> {
         load_dispatch(&self.conn, dispatch)
+    }
+
+    /// Rechecks the immutable acceptance criteria of a managed dispatch.
+    pub fn verify_acceptance(&self, dispatch: &DispatchId) -> Result<()> {
+        verify_acceptance(&self.conn, dispatch)
     }
 
     /// The recorded transitions of a task, oldest first.
@@ -754,6 +796,9 @@ pub(crate) fn advance(
 ) -> Result<TaskState> {
     let from = state.status;
     let to = transition.apply(from)?;
+    if transition == Transition::SubmitForReview {
+        verify_acceptance(conn, &held.dispatch)?;
+    }
     state.status = to;
     state.updated_at_ms = now;
     state.lease_expires_at_ms = holds_lease(to).then(|| now.saturating_add(held.ttl_ms));
@@ -780,6 +825,23 @@ pub(crate) fn advance(
         note,
     )?;
     Ok(state)
+}
+
+fn verify_acceptance(conn: &Connection, dispatch: &DispatchId) -> Result<()> {
+    let gate: Option<String> = conn
+        .query_row(
+            "SELECT gate FROM dispatch_acceptance WHERE dispatch_id = ?1",
+            [dispatch.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    if let Some(gate) = gate {
+        serde_json::from_str::<AcceptanceGate>(&gate)
+            .map_err(|err| MpwError::ContractViolation(format!("stored acceptance gate: {err}")))?
+            .verify()?;
+    }
+    Ok(())
 }
 
 /// Reclaims `task` when its lease has ended.

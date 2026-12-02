@@ -1,11 +1,11 @@
 //! CLI frontend (`mpw`) for agents and human operators.
 //!
-//! `WP06` adds the task and rule commands and the worker contract. The CLI works on the
-//! project files and local claim database directly; the daemon arrives with `WP08`.
+//! Worker commands share the project's claim store with the daemon.
 
 mod args;
 mod compile;
 mod context;
+mod daemon;
 mod render;
 mod rule;
 mod task;
@@ -35,11 +35,9 @@ COMMANDS:
   ask <task> <question> --dispatch <id>
                      Ask a person a question (same as `mpw task ask`)
   context compile    Compile rules and a task into agent context (`mpw context --help`)
+  daemon <command>   Run or call the local daemon (`mpw daemon --help`)
   guide              Show the worker contract for agents
   help               Show this help message
-
-PLANNED COMMANDS:
-  daemon             Run the local workstation daemon (MPW-WP08)
 ";
 
 const GUIDE: &str = include_str!("guide.md");
@@ -133,9 +131,7 @@ where
             }
         }
         ["guide"] => Ok(GUIDE.trim_end().to_string()),
-        ["daemon", ..] => Err(MpwError::NotImplemented(
-            "`mpw daemon` will be implemented in MPW-WP08".into(),
-        )),
+        ["daemon", ..] => daemon::run(&items[2..]),
         [cmd, ..] => Err(MpwError::InvalidInput(format!(
             "unrecognized command or arguments starting at '{cmd}'; run `mpw --help`"
         ))),
@@ -164,9 +160,10 @@ mod tests {
     }
 
     #[test]
-    fn planned_commands_report_not_implemented() {
-        let err = execute(["mpw", "daemon"]).expect_err("daemon is planned for WP08");
-        assert_eq!(err.code(), "MPW_NOT_IMPLEMENTED");
+    fn daemon_help_needs_no_project() {
+        assert!(execute(["mpw", "daemon"])
+            .unwrap()
+            .contains("daemon dispatch"));
     }
 
     #[test]
