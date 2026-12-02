@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 mpw-core = { path = "../mpw-core" }
 mpw-daemon = { path = "../mpw-daemon" }
+mpw-import = { path = "../mpw-import" }
 serde_json.workspace = true
 
 [lints]

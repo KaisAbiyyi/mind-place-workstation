@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "mpw-core",
  "mpw-daemon",
+ "mpw-import",
  "serde_json",
  "tempfile",
 ]
@@ -271,6 +272,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "ureq",
+]
+
+[[package]]
+name = "mpw-import"
+version = "0.1.0"
+dependencies = [
+ "mpw-core",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

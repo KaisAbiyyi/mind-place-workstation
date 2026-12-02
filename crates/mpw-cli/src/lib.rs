@@ -5,6 +5,7 @@
 
 mod args;
 mod context;
+mod import_cmd;
 mod render;
 mod rule;
 mod task;
@@ -33,6 +34,7 @@ COMMANDS:
   rule <command>     Show effective rules and propose changes (`mpw rule --help`)
   ask <task> <question> --dispatch <id>
                      Ask a person a question (same as `mpw task ask`)
+  import notion      Import a Notion project from its CSV export (`mpw import --help`)
   guide              Show the worker contract for agents
   help               Show this help message
 
@@ -121,6 +123,7 @@ where
         ["views", "--help" | "-h"] => Ok("Usage: mpw views generate [--project <dir>]".into()),
         ["task", ..] => task::run(&items[2..]),
         ["rule", ..] => rule::run(&items[2..]),
+        ["import", ..] => import_cmd::run(&items[2..]),
         ["ask", ..] => {
             let mut args = args::Args::parse(&items[2..])?;
             if args.help {

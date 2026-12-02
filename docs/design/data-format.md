@@ -32,6 +32,27 @@ Plan §4. Kembali ke [indeks](../README.md).
 - **Rule** (`kind: rule`): lihat [rule chain](rule-chain.md#proyeksi-wp03).
 - `depends_on` dan `supersedes` harus tetap DAG; `rebuild` menolak siklus dan mempertahankan state sebelumnya.
 
+## Importer Notion (WP18)
+
+`mpw import notion` (crate `mpw-import`) mengubah project Notion menjadi record op log. Masukannya **file**, bukan API Notion: tanpa token dan tanpa jaringan, dan file itu sendiri menjadi evidence record.
+
+```text
+mpw import notion --csv <ekspor.csv> --topic <id-project> [--rules <halaman-projects.md>]
+                  [--title <nama>] [--columns status=State,...] [--status-map "Not started=blocked"]
+                  [--allow-unresolved] [--write] [--verbose] [--project <dir>] [--json]
+```
+
+- **Dry run dulu.** Tanpa `--write` tidak ada yang ditulis. Penulisan ditolak selama laporan punya error. Setelah menulis, view dibuat ulang (`mpw views generate`), jadi hasilnya siap di-commit.
+- **Masukan task:** ekspor CSV database task Notion (*Export → Markdown & CSV*). Kolom dikenali dari nama: `Name`/`Title`/`Task` (wajib), `Task ID`, `Status` (wajib), `Prerequisites`, `Importance`/`Priority`, `Summary`/`Description`, `Created`, `Completed`, `Environment`, `Resource Locks`. Nama lain dipilih dengan `--columns`. Kolom lain (mis. `Claim Owner`) diabaikan dan disebut di laporan; state claim volatil memang tidak diimpor.
+- **Hasil per task:** `kind: task` dengan key `<topic>/task/<kode>` (kode `MPW-WP03` menjadi `mpw-wp03`; tanpa kolom kode, slug dari judul; key yang bentrok diberi akhiran hash dan dilaporkan). Attr: `status`, `importance`, `created`, `completed`, `task_id`, `environment`, `resource_locks`, `source: notion`.
+- **Status** harus punya arti: nama status MPW (`Ready`, `In Progress`, `Done`, ...) plus `In review` dan `Completed`. Selain itu error sampai dipetakan dengan `--status-map`. Tidak ada tebakan. Task dengan prasyarat belum selesai sebaiknya dipetakan ke `blocked`, karena begitulah lane *Up next* bekerja.
+- **Dependensi tidak boleh hilang.** Setiap referensi prasyarat dihitung. Kode task di sel relasi (tautan `(https://www.notion.so/...)` dibuang) menjadi link `depends_on`; kode yang tidak ada di ekspor (mis. `MP-R1-WP04`, repo lain) disimpan di attr `external_prerequisites`; sisanya adalah *unresolved* dan menjadi error kecuali `--allow-unresolved`. Tanpa kolom kode, prasyarat dicocokkan dengan judul task. Siklus ditemukan di dry run.
+- **Rule awal** dari ekspor Markdown halaman *Projects*: item daftar di bawah heading yang memuat `rule` atau `aturan` (atau `--rules-heading`). Item boleh diawali `R-014`; tanpa itu diberi `R-nnn` berikutnya. Key `<topic>/rule/r-014`. Halaman tanpa bagian rule adalah error, bukan "tidak ada rule". Rule yang sudah ada di log dengan teks berbeda dibiarkan (rule tidak diubah di tempat; tulis versi baru dengan `supersede`).
+- **Aman diulang.** Task yang sama persis dilewati, yang berubah menjadi `patch` terhadap revisi terkini, link yang sudah ada tidak ditambah lagi, dan tidak ada yang dihapus. Task yang hanya ada di log dilaporkan.
+- **Diperiksa sebelum ditulis.** Record baru diproyeksikan bersama log yang ada dan divalidasi sebagai CNF, jadi siklus, revisi salah, dan batas ukuran muncul di dry run.
+- **Evidence.** `src` = `src:v1:` + hash SHA-256 seluruh file di bawah domain importer (`mpw:notion-import:v1`), `msg` = nomor record CSV (header = 0), `sha` = hash teks baris. Ini bukan identitas sumber Mind Place (WP19), jadi span belum bisa di-resolve ke arsip.
+- **Batas.** Format sel relasi dan nama kolom mengikuti board *Mind Place · Execution Tasks* menurut AGENTS.md; ekspor sungguhan belum pernah dicoba. Satu file CSV maksimal 8 MiB dan 20.000 baris; log dipecah per 2.000 record.
+
 ## View
 
 View yang dibaca manusia/agent: `.mindplace/views/*.md`, hasil generate dari op log.
