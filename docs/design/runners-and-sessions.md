@@ -39,4 +39,58 @@ Output default pendek; `--json` memberi data lengkap, termasuk error (`{"error":
 - **Satu root:** `--project`, `MPW_PROJECT`, atau folder saat ini. Dari worktree task, CLI selalu memakai checkout utama untuk claim **dan** untuk membaca task/rule. Rule yang baru ada di branch task belum berlaku sebelum di-merge.
 - **Usulan rule bukan rule:** disimpan di `.mindplace/runtime/`, tidak masuk op log dan tidak mengubah effective ruleset. Record CNF butuh evidence yang CLI belum punya (identitas sumber mengikuti WP19), dan rule hanya berlaku setelah ditulis serta di-merge maintainer. Usulan, pertanyaan dan checkpoint bersifat volatil.
 - **Teks dari log adalah data:** karakter kontrol dibuang dan teks multi-baris diindentasi, supaya tidak bisa memalsukan baris output CLI.
-- **Belum ada:** CLI bekerja langsung pada file project dan database claim (daemon: WP08). Tidak ada autentikasi lokal: `answer` tidak bisa memastikan penjawabnya manusia. `review → done` dan `rework` belum punya perintah CLI. Stop-gate dan hooks ada di WP08.
+- `answer` belum mengautentikasi penjawab. `review → done` dan `rework` belum punya perintah CLI.
+
+## Daemon, dispatch dan Stop-gate (WP08)
+
+Jalankan `mpw daemon serve --project <checkout-utama>` atau
+`mpw-daemon serve --project <checkout-utama>`. Keduanya dapat menyajikan UI
+dengan `--ui <folder>`. Alamat bind dibatasi ke loopback. Endpoint aktual ada di
+`.mindplace/daemon/endpoint.json`, termasuk ketika port dipilih dengan
+`--bind 127.0.0.1:0`. Daemon hanya menerima satu proses per project. Restart
+mempertahankan rekaman sesi dan memperbarui endpoint yang dibaca hook.
+
+Tulis checklist yang bisa diverifikasi, misalnya `checks.json`.
+
+```json
+[
+  {"path": "greeting.txt", "text": "hello from mpw\n"}
+]
+```
+
+```text
+mpw daemon dispatch demo/task/greeting --runner copy-prompt --owner "Alvin" --checks checks.json
+mpw daemon status
+```
+
+Runner `copy-prompt` mengembalikan prompt, path worktree, dan ID dispatch untuk
+ditempel ke sesi agent. Gunakan `mpw daemon stop <dispatch>` setelah agent
+melapor selesai. Runner headless menerima `claude`, `codex`, atau `agy`. Daemon
+mencari executable pada PATH, atau operator bisa memakai path executable absolut
+di `MPW_CLAUDE`, `MPW_CODEX`, atau `MPW_AGY`. Untuk `mpw-daemon` terpisah,
+letakkan executable `mpw` di sebelahnya atau di PATH.
+
+Dispatch mem-pin checklist dan aturan, lalu menyiapkan satu branch/worktree per
+task di `.mindplace/worktrees/`. MPW merender konteks WP07 di worktree dan
+mempertahankan file yang sudah dimiliki operator. Checklist mendukung keberadaan
+file reguler di worktree dan perbandingan seluruh isi byte UTF-8 jika `text`
+disediakan. Path absolut, traversal, symlink, dan direktori gagal. Gate diperiksa
+di transaksi perpindahan ke `review`, termasuk dari `mpw task done`. Worker
+menerima `MPW_ACCEPTANCE_PENDING` sampai checklist terpenuhi.
+
+Claude Code mengirim `SessionStart`, `Notification`, dan `Stop`. Stop
+mengembalikan exit code 2 jika checklist atau laporan selesai masih kurang.
+Codex mengirim notifikasi pada akhir turn. Notifikasi ini melaporkan hasil gate
+ke daemon. Gate transaksi menentukan apakah task dapat pindah ke `review`.
+Runner mencatat status exit secara terpisah jika hook belum menyatakan selesai.
+Rekaman dan output terbatas per proses tersimpan di `.mindplace/daemon/`. Daemon
+yang baru tidak mengadopsi kembali handle proses dari daemon lama.
+
+`GET /v1/sessions` menyajikan status sesi untuk UI/CLI. `POST /v1/dispatch`
+membutuhkan token operator lokal dan `POST /v1/hooks` membutuhkan kredensial
+dispatch yang masih berlaku. Token operator disimpan di metadata Git checkout utama.
+Mutasi HTTP dari browser ditolak. Worker Codex
+memakai sandbox workspace-write dengan akses tulis tambahan ke
+`.mindplace/runtime/` untuk database worker WP06. Berkas kontrol daemon
+berada di direktori lain. Token lokal membatasi klien HTTP dan tidak mengisolasi
+proses yang sudah berjalan dengan akses berkas akun OS yang sama.

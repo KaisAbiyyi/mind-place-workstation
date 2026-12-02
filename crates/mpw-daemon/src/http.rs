@@ -1,12 +1,10 @@
-//! A small read-only HTTP server for UI clients (`MPW-WP11`).
-//!
-//! The daemon's full listener, hooks and sessions arrive with `MPW-WP08`; this is the part
-//! the UI needs to read the board. It is deliberately narrow:
+//! The loopback API for UI clients, dispatch and hooks.
 //!
 //! * **Loopback only.** The bind address must be loopback (`ADR-001`), and the `Host`
 //!   header must name a loopback host on this port, so a page on another site cannot reach
 //!   it through a DNS name it controls.
-//! * **Read only.** `GET` and nothing else.
+//! * **Explicit mutations.** Dispatch uses a local owner token; hook delivery uses its
+//!   dispatch credential. Browser origins can only read.
 //! * **Same origin by default.** A request that carries an `Origin` other than the
 //!   server's own is refused, unless that origin was allowed explicitly. No wildcard.
 //! * **Bounded.** Request heads, files, concurrent connections and time are all limited.
@@ -17,6 +15,7 @@
 //! `/v1/projects/<id>/lanes/<lane>?offset=&limit=`.
 
 use crate::board::Board;
+use crate::runtime::{decode, DispatchRequest, HookRequest, Runtime};
 use crate::{validate_loopback_bind, DaemonConfig, DaemonService};
 use mpw_core::{MpwError, Result};
 use serde_json::{json, Value};
@@ -29,6 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:7474";
 const MAX_HEAD_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,11 +59,21 @@ struct Shared {
     port: u16,
     bind_addr: String,
     project: PathBuf,
+    runtime: Option<Arc<Runtime>>,
 }
 
 impl Server {
     /// Binds the address. The project and the UI folder are checked here, not per request.
     pub fn bind(config: ServerConfig) -> Result<Self> {
+        Self::bind_with_runtime(config, None)
+    }
+
+    /// Binds the managed runtime and publishes the actual loopback socket to disk.
+    pub fn bind_runtime(config: ServerConfig, cli: PathBuf) -> Result<Self> {
+        Self::bind_with_runtime(config, Some(cli))
+    }
+
+    fn bind_with_runtime(config: ServerConfig, cli: Option<PathBuf>) -> Result<Self> {
         validate_loopback_bind(&config.bind_addr)?;
         let board = Board::open(&config.project)?;
         let ui_dir =
@@ -75,19 +85,26 @@ impl Server {
             };
         let listener = TcpListener::bind(config.bind_addr.trim().replace("localhost", "127.0.0.1"))
             .map_err(|err| MpwError::Unavailable(format!("bind {}: {err}", config.bind_addr)))?;
-        let port = listener
+        let address = listener
             .local_addr()
-            .map_err(|err| MpwError::Unavailable(err.to_string()))?
-            .port();
+            .map_err(|err| MpwError::Unavailable(err.to_string()))?;
+        let runtime = cli
+            .map(|cli| Runtime::open(&config.project, cli, address).map(Arc::new))
+            .transpose()?;
         Ok(Self {
             listener,
             shared: Arc::new(Shared {
                 board,
                 ui_dir,
                 allow_origins: config.allow_origins,
-                port,
-                bind_addr: config.bind_addr,
+                port: address.port(),
+                bind_addr: if runtime.is_some() {
+                    address.to_string()
+                } else {
+                    config.bind_addr
+                },
                 project: config.project,
+                runtime,
             }),
         })
     }
@@ -122,10 +139,14 @@ impl Server {
 }
 
 struct Request {
+    method: String,
     path: String,
     query: Vec<(String, String)>,
     host: Option<String>,
     origin: Option<String>,
+    auth: Option<String>,
+    content_type: Option<String>,
+    body: Vec<u8>,
 }
 
 enum Parsed {
@@ -136,7 +157,10 @@ enum Parsed {
 fn read_request(stream: &mut TcpStream) -> std::io::Result<Parsed> {
     let mut head = Vec::new();
     let mut buffer = [0u8; 1024];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+    let delimiter = loop {
+        if let Some(index) = head.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index + 4;
+        }
         if head.len() > MAX_HEAD_BYTES {
             return Ok(Parsed::Bad(431, "request head too large"));
         }
@@ -145,10 +169,11 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Parsed> {
             return Ok(Parsed::Bad(400, "incomplete request"));
         }
         head.extend_from_slice(&buffer[..read]);
-    }
-    if head.len() > MAX_HEAD_BYTES {
+    };
+    if delimiter > MAX_HEAD_BYTES {
         return Ok(Parsed::Bad(431, "request head too large"));
     }
+    let received = head.split_off(delimiter);
     let Ok(text) = std::str::from_utf8(&head) else {
         return Ok(Parsed::Bad(400, "request is not UTF-8"));
     };
@@ -162,8 +187,8 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Parsed> {
     if !version.starts_with("HTTP/1.") {
         return Ok(Parsed::Bad(400, "unsupported HTTP version"));
     }
-    if method != "GET" {
-        return Ok(Parsed::Bad(405, "only GET is allowed"));
+    if !matches!(method, "GET" | "POST") {
+        return Ok(Parsed::Bad(405, "method not allowed"));
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !path.starts_with('/') || path.contains(['%', '\\']) || path.bytes().any(|b| b < 0x21) {
@@ -178,20 +203,55 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Parsed> {
         })
         .collect();
     let mut request = Request {
+        method: method.to_owned(),
         path: path.to_owned(),
         query,
         host: None,
         origin: None,
+        auth: None,
+        content_type: None,
+        body: Vec::new(),
     };
+    let mut length = None;
     for line in lines.take_while(|line| !line.is_empty()) {
-        if let Some((name, value)) = line.split_once(':') {
-            let value = value.trim().to_owned();
-            match name.trim().to_ascii_lowercase().as_str() {
-                "host" => request.host = Some(value),
-                "origin" => request.origin = Some(value),
-                _ => {}
+        let Some((name, value)) = line.split_once(':') else {
+            return Ok(Parsed::Bad(400, "malformed header"));
+        };
+        let value = value.trim();
+        let header = match name.to_ascii_lowercase().as_str() {
+            "host" => &mut request.host,
+            "origin" => &mut request.origin,
+            "authorization" => &mut request.auth,
+            "content-type" => &mut request.content_type,
+            "transfer-encoding" => return Ok(Parsed::Bad(400, "transfer encoding is unsupported")),
+            "content-length" => {
+                if length.is_some()
+                    || value.is_empty()
+                    || !value.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Ok(Parsed::Bad(400, "invalid content length"));
+                }
+                length = value.parse::<usize>().ok();
+                if length.is_none_or(|bytes| bytes > MAX_BODY_BYTES) {
+                    return Ok(Parsed::Bad(413, "request body too large"));
+                }
+                continue;
             }
+            _ => continue,
+        };
+        if header.replace(value.to_owned()).is_some() {
+            return Ok(Parsed::Bad(400, "duplicate request header"));
         }
+    }
+    let length = length.unwrap_or(0);
+    if received.len() > length || (request.method == "GET" && length != 0) {
+        return Ok(Parsed::Bad(400, "unexpected request body"));
+    }
+    request.body = received;
+    let offset = request.body.len();
+    request.body.resize(length, 0);
+    if stream.read_exact(&mut request.body[offset..]).is_err() {
+        return Ok(Parsed::Bad(400, "incomplete request body"));
     }
     Ok(Parsed::Ok(request))
 }
@@ -232,6 +292,12 @@ fn handle(shared: &Shared, stream: &mut TcpStream) -> std::io::Result<()> {
             &[],
         );
     };
+    if request.method == "POST" {
+        return match shared.runtime.as_ref() {
+            Some(runtime) => mutate(runtime, &request, stream),
+            None => json_error(stream, 405, "MPW_INVALID_INPUT", "only GET is allowed", &[]),
+        };
+    }
     let mut extra: Vec<(&str, String)> = Vec::new();
     if let Some(origin) = &request.origin {
         if *origin == format!("http://{host}") {
@@ -267,6 +333,77 @@ fn handle(shared: &Shared, stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 type ApiError = (u16, &'static str, String);
+
+fn mutate(
+    runtime: &Arc<Runtime>,
+    request: &Request,
+    stream: &mut TcpStream,
+) -> std::io::Result<()> {
+    if request.origin.is_some() {
+        return json_error(
+            stream,
+            403,
+            "MPW_CONTRACT_VIOLATION",
+            "browser origins cannot mutate daemon state",
+            &[],
+        );
+    }
+    let Some(token) = request
+        .auth
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return json_error(
+            stream,
+            403,
+            "MPW_CONTRACT_VIOLATION",
+            "missing daemon credential",
+            &[],
+        );
+    };
+    if request.content_type.as_deref() != Some("application/json") {
+        return json_error(
+            stream,
+            400,
+            "MPW_INVALID_INPUT",
+            "expected application/json",
+            &[],
+        );
+    }
+    let result = match request.path.as_str() {
+        "/v1/dispatch" if runtime.authorize_owner(token) => {
+            decode::<DispatchRequest>(&request.body).and_then(|body| runtime.dispatch(body))
+        }
+        "/v1/dispatch" => Err(MpwError::ContractViolation(
+            "invalid daemon owner credential".into(),
+        )),
+        "/v1/hooks" => {
+            decode::<HookRequest>(&request.body).and_then(|body| runtime.hook(token, body))
+        }
+        _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
+    };
+    match result {
+        Ok(value) => respond(
+            stream,
+            200,
+            "application/json",
+            value.to_string().as_bytes(),
+            &[],
+        ),
+        Err(err) => {
+            let status = match &err {
+                MpwError::AcceptancePending(_)
+                | MpwError::NotClaimable(_)
+                | MpwError::StaleDispatch(_)
+                | MpwError::IllegalTransition(_) => 409,
+                MpwError::ContractViolation(_) => 403,
+                MpwError::InvalidInput(_) => 400,
+                _ => 503,
+            };
+            json_error(stream, status, err.code(), &err.to_string(), &[])
+        }
+    }
+}
 
 fn api_error(err: &MpwError) -> ApiError {
     let status = match err {
@@ -304,13 +441,27 @@ fn api(shared: &Shared, request: &Request) -> std::result::Result<Value, ApiErro
         ["health"] => {
             let service = DaemonService::new(DaemonConfig {
                 bind_addr: shared.bind_addr.clone(),
-                state_dir: shared.project.join(".mindplace/runtime"),
+                state_dir: shared.project.join(if shared.runtime.is_some() {
+                    crate::runtime::STATE_DIR
+                } else {
+                    ".mindplace/runtime"
+                }),
             })
             .map_err(|err| api_error(&err))?;
             let mut health = serde_json::to_value(service.health()).unwrap_or_default();
-            health["status"] = json!("read-only");
+            health["status"] = json!(if shared.runtime.is_some() {
+                "running"
+            } else {
+                "read-only"
+            });
             Ok(health)
         }
+        ["v1", "sessions"] => shared
+            .runtime
+            .as_ref()
+            .ok_or_else(not_found)?
+            .sessions()
+            .map_err(|err| api_error(&err)),
         ["v1", "home"] => shared.board.home(now_ms()).map_err(|err| api_error(&err)),
         ["v1", "projects", id] if slug(id) => shared
             .board
@@ -412,6 +563,8 @@ fn respond(
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Content Too Large",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
@@ -474,9 +627,16 @@ where
     }
     config.project =
         project.ok_or_else(|| MpwError::InvalidInput("--project <dir> is required".into()))?;
-    let server = Server::bind(config)?;
+    let binary = std::env::current_exe().map_err(crate::runtime::unavailable)?;
+    let sibling = binary.with_file_name(format!("mpw{}", std::env::consts::EXE_SUFFIX));
+    let cli = if sibling.is_file() {
+        sibling
+    } else {
+        crate::runner::executable("mpw", None).unwrap_or(sibling)
+    };
+    let server = Server::bind_runtime(config, cli)?;
     println!(
-        "mpw-daemon read-only API on http://{} (project {})",
+        "mpw-daemon API on http://{} (project {})",
         server.local_addr(),
         server.shared.project.display()
     );

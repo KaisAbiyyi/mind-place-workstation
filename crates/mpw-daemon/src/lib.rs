@@ -1,10 +1,13 @@
 //! Daemon-first runtime bootstrap for Mind Place Workstation (`ADR-001`).
 //!
-//! Full HTTP/IPC endpoints, agent hooks, worktree dispatch, Stop-gate, and
-//! interactive PTY session hosting are implemented in `MPW-WP08` and `MPW-WP09`.
+//! Loopback HTTP, managed worktrees, headless runners and the worker Stop-gate.
 
 pub mod board;
+pub mod client;
 pub mod http;
+pub mod runner;
+pub mod runtime;
+mod worktree;
 
 use mpw_core::{bootstrap_manifest, MpwError, PortKind, Result};
 use serde::{Deserialize, Serialize};
@@ -139,14 +142,14 @@ where
     let service = DaemonService::new(DaemonConfig::default())?;
     match flag.as_ref().map(|s| s.as_ref()) {
         None => Ok(format!(
-            "mpw-daemon {} (bootstrap; HTTP/PTY daemon listener arrives in MPW-WP08)",
+            "mpw-daemon {} (use `serve --project <dir>` to run the daemon)",
             DAEMON_VERSION
         )),
         Some("--version" | "-V") => Ok(format!("mpw-daemon {}", DAEMON_VERSION)),
         Some("--health-json") => serde_json::to_string_pretty(&service.health())
             .map_err(|err| MpwError::ContractViolation(err.to_string())),
         Some("--help" | "-h") => Ok(
-            "Usage: mpw-daemon [--version | --health-json | --help]\n\nBootstrap daemon binary (full local runtime arrives in MPW-WP08)."
+            "Usage: mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>]\n       mpw-daemon [--version | --health-json | --help]"
                 .to_string(),
         ),
         Some(other) => Err(MpwError::InvalidInput(format!(

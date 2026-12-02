@@ -32,6 +32,9 @@ pub enum MpwError {
     /// The task status machine does not allow this change.
     #[error("illegal transition: {0}")]
     IllegalTransition(String),
+    /// A managed dispatch still has unmet acceptance checks.
+    #[error("acceptance pending: {0}")]
+    AcceptancePending(String),
 }
 
 impl MpwError {
@@ -45,6 +48,7 @@ impl MpwError {
             Self::NotClaimable(_) => "MPW_NOT_CLAIMABLE",
             Self::StaleDispatch(_) => "MPW_STALE_DISPATCH",
             Self::IllegalTransition(_) => "MPW_ILLEGAL_TRANSITION",
+            Self::AcceptancePending(_) => "MPW_ACCEPTANCE_PENDING",
         }
     }
 }

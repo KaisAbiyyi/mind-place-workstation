@@ -17,4 +17,5 @@ Thumbs.db
 *.log
 /.mindplace/index/
 /.mindplace/runtime/
+/.mindplace/daemon/
 /.mindplace/worktrees/
