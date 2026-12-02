@@ -322,7 +322,6 @@ fn resolve(
 ) -> Prerequisites {
     let mut found = Prerequisites::default();
     let text = notion::strip_links(cell);
-    let mut remaining = text.clone();
     let push_internal = |found: &mut Prerequisites, index: usize| {
         if index == own {
             found.to_self = true;
@@ -341,26 +340,62 @@ fn resolve(
                 }
             }
         }
-        return found;
-    }
-    // No code column: match the titles the export contains, longest first, and report
-    // whatever is left over.
-    let mut titles: Vec<(&String, &usize)> = by_title.iter().collect();
-    titles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
-    let mut lowered = remaining.to_lowercase();
-    for (title, index) in titles {
-        while let Some(position) = lowered.find(title.as_str()) {
-            push_internal(&mut found, *index);
-            let blank = " ".repeat(title.len());
-            lowered.replace_range(position..position + title.len(), &blank);
-            remaining.replace_range(position..position + title.len(), &blank);
+        // Codes were found: trust them. A cell without any code (a relation to a task whose
+        // title has none) goes through the titles below, so it cannot vanish unnoticed.
+        if found.references > 0 {
+            return found;
         }
     }
+    // Match the titles the export contains, longest first, and report whatever is left over.
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut folded: Vec<char> = chars.iter().copied().map(fold).collect();
+    let mut titles: Vec<(&String, &usize)> = by_title.iter().collect();
+    titles.sort_by(|a, b| {
+        b.0.chars()
+            .count()
+            .cmp(&a.0.chars().count())
+            .then_with(|| a.0.cmp(b.0))
+    });
+    for (title, index) in titles {
+        let needle: Vec<char> = title.chars().collect();
+        while let Some(position) = find_chars(&folded, &needle) {
+            push_internal(&mut found, *index);
+            for slot in position..position + needle.len() {
+                chars[slot] = ' ';
+                folded[slot] = ' ';
+            }
+        }
+    }
+    let remaining: String = chars.into_iter().collect();
     for leftover in remaining.split(',').filter_map(notion::clean) {
         found.unresolved.push(leftover);
         found.references += 1;
     }
     found
+}
+
+/// One character, lowercased when that stays one character. Matching compares these, so an
+/// offset in the folded text is an offset in the original; `str::to_lowercase` can change
+/// the length (`İ`), which would misalign them.
+fn fold(character: char) -> char {
+    let mut lower = character.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(single), None) => single,
+        _ => character,
+    }
+}
+
+fn fold_text(text: &str) -> String {
+    text.chars().map(fold).collect()
+}
+
+fn find_chars(haystack: &[char], needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn rev_of(node: &Node) -> i64 {
@@ -489,9 +524,7 @@ pub fn run(options: &Options) -> Result<Report> {
         if let Some(id) = &task.id {
             by_id.entry(id.to_lowercase()).or_insert(position);
         }
-        by_title
-            .entry(task.title.to_lowercase())
-            .or_insert(position);
+        by_title.entry(fold_text(&task.title)).or_insert(position);
     }
     let has_ids = columns.index.contains_key("id");
 

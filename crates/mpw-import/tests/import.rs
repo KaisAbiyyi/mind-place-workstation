@@ -495,3 +495,48 @@ fn a_big_export_is_split_into_session_files_within_the_limits() {
     assert_eq!(op_log::read_records(&root).unwrap().len(), report.records);
     assert_eq!(depends_on(&index_of(&root)).len(), 2_499);
 }
+
+#[test]
+fn a_prerequisite_cell_without_a_code_is_matched_by_title_or_reported() {
+    // The export has a code column, but these relations name tasks by title only.
+    let csv = "Name,Task ID,Status,Prerequisites\n\
+Set up the repo,X-1,Done,\n\
+Write the format,X-2,Ready,\"Set up the repo (https://www.notion.so/a)\"\n\
+Build the store,X-3,Blocked,\"A task nobody exported\"\n";
+    let project = project_with(csv);
+    let report = run(&without_rules(options(&project, true))).unwrap();
+    assert!(!report.wrote);
+    assert_eq!(report.prerequisite_refs, 2);
+    assert_eq!(report.edges_new, 1, "the titled relation became a link");
+    assert_eq!(
+        report.unresolved_prerequisites,
+        [("X-3".to_owned(), "A task nobody exported".to_owned())]
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("--allow-unresolved")),
+        "{:?}",
+        report.errors
+    );
+}
+
+#[test]
+fn titles_whose_lowercase_has_another_length_do_not_break_matching() {
+    // `İ` lowercases to two characters and the Kelvin sign to one of a different byte length;
+    // matching must neither panic nor lose the link.
+    let csv = "Name,Status,Prerequisites\n\
+İstanbul plan,Done,\n\
+\u{212a}elvin plan,Done,\n\
+Next step,Ready,\"İstanbul plan, \u{212a}elvin plan\"\n";
+    let project = project_with(csv);
+    let report = run(&without_rules(options(&project, true))).unwrap();
+    assert!(report.wrote, "{:?}", report.errors);
+    assert_eq!(report.edges_new, 2);
+    assert!(report.unresolved_prerequisites.is_empty());
+    assert_eq!(
+        depends_on(&index_of(&project.dir.path().join("repo"))).len(),
+        2
+    );
+}
