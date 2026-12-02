@@ -16,3 +16,45 @@ Prinsip: chain untuk belajar, prompt hanya dapat hasil kompilasi. Chain tumbuh O
 10. **Skor utilitas per clause**; utilitas rendah keluar dari set kompilasi (tetap di chain).
 11. **Distilasi murah:** model kelas Haiku → maks 3 kandidat lesson per task dengan evidence, output terstruktur (`--json-schema` / `--output-schema`). Key deterministik menyatukan lesson yang sama. Promosi ke rule oleh model kelas planner.
 12. **Lint kontradiksi:** dua clause aktif dengan edge `contradicts` ditolak compiler.
+
+## Implementasi v1 (WP07)
+
+Diterapkan `mpw-core::compiler` (kompilasi, murni) dan `mpw-core::materialize` (menulis ke worktree). Perintahnya `mpw context compile`.
+
+**Budget dan ukuran.** Budget token yang diinjeksi per peran: implementor 2.000, reviewer 3.000, planner 4.000 (`--budget` menggantinya). Token **diperkirakan**, bukan di-tokenisasi: byte teks yang diinjeksi dibagi 3, dibulatkan ke atas, sengaja di sisi tinggi. Yang dihitung hanya teks yang sampai ke model: tanpa front matter, dan tanpa komentar HTML untuk Claude Code (yang membuangnya sebelum injeksi). Untuk Codex, yang membaca file apa adanya, komentar ikut dihitung. Budget berlaku untuk **seluruh** hasil, termasuk clause terikat path yang baru dimuat saat file cocok disentuh, jadi batasnya benar untuk kasus terburuk. Laporan memisahkan `tokens` (total) dan `always_tokens` (dimuat di awal). Daftar skill di listing tidak dihitung.
+
+Bila clause tidak muat, clause dengan `utility` terendah dibuang dulu (seri: key yang lebih besar dulu) dan satu baris pemberitahuan menyebut jumlahnya. Bagian tetap (pengantar peran dan brief task) tidak menyusut; bila bagian itu saja melebihi budget, kompilasi gagal.
+
+**Attrs rule yang dibaca compiler** (semuanya opsional; daftar dipisah koma):
+
+| Attr | Arti |
+| --- | --- |
+| `roles` | `implementor`, `reviewer`, `planner`; tanpa attr = semua peran |
+| `kinds` | jenis task (`attrs.kind` pada task) tempat rule berlaku |
+| `paths` | glob (`*`, `**`, `?`; huruf, angka, `._-/` saja) |
+| `utility` | angka; default 0,5; menentukan urutan pembuangan |
+
+Task membaca `kind`, `paths` (path atau folder berakhiran `/`), `skills` dan `mcp` (nama slug). Filter menjaga rule bila relevansinya tidak bisa disingkirkan: task tanpa `kind` tetap mendapat rule berbatas `kinds`, dan task tanpa `paths` mendapat semua rule terikat path. Attr yang salah (peran, glob, utility) membuat kompilasi gagal, bukan diam-diam diabaikan.
+
+**Penempatan file.**
+
+| Agent | File | Catatan |
+| --- | --- | --- |
+| Claude Code | `.claude/rules/mpw.md` | Selalu dimuat: pengantar, rule, brief task |
+| Claude Code | `.claude/rules/mpw-paths-<hash>.md` | Satu file per himpunan `paths`, dengan front matter `paths`; dimuat saat file cocok disentuh |
+| Claude Code | `.claude/skills/<nama>/`, `.mcp.json` | Subset skill dan server MCP yang diminta task, disalin dari `.mindplace/skills/<nama>/` dan `.mindplace/mcp/<nama>.json` di checkout utama |
+| Codex, `agy` | satu blok di `AGENTS.md` | Dibatasi penanda `mpw:begin` dan `mpw:end`; teks di luar blok milik proyek. Rule terikat path disaring dengan `paths` task, karena tidak ada lazy loading. Skill ke `.agents/skills/`; belum ada file MCP |
+
+`CLAUDE.md` dan `AGENTS.md` milik repo tidak ditimpa. Claude Code memakai file `.claude/rules` karena rule tanpa `paths` dimuat seperti `CLAUDE.md`, tetapi tidak menyentuh file yang dilacak Git.
+
+**Prefix stabil.** Baris pertama, pengantar peran dan daftar rule proyek sama untuk semua task satu peran; rule, hash ruleset dan kunci task yang bergantung task ada di akhir. Brief task selalu terakhir. Output tidak memuat waktu atau acak, urutan tetap (rule proyek dulu, lalu rule task, menurut clause lalu key), akhir baris LF. Input yang sama menghasilkan byte yang sama, juga bila urutan record di log berbeda.
+
+**Pointer, bukan payload.** Tiap rule satu baris: `- R-001: satu kalimat`, maksimal 240 karakter; isi lengkap lewat `mpw rule show`. Teks dari log dibersihkan (karakter kontrol dibuang, penanda komentar HTML dibuang), supaya sebuah rule tidak bisa membuka komentar yang menyembunyikan rule lain atau memalsukan bagian `## Task`.
+
+**Provenance.** Per rule: `<!-- mpw:rule key=... rev=... -->` (hanya untuk Claude Code). Per file: header dengan peran dan target, dan penutup `<!-- mpw:ruleset <hash> task=<key> -->`.
+
+**Menulis ke worktree** (`--out <worktree>`). Tidak pernah menimpa file yang bukan tulisan MPW: file yang ada dan berbeda ditolak sebelum ada yang ditulis; file yang ditulis run sebelumnya tetapi lalu diedit juga ditolak; file yang tidak lagi dihasilkan dihapus kecuali sudah diedit. Daftar file ada di `.mindplace/runtime/materialized.json` (diabaikan Git). Path harus relatif dan polos, tanpa symlink. Menulis ke checkout utama ditolak. Folder hasil sebaiknya diabaikan Git di worktree; pengaturannya milik WP08, yang membuat worktree.
+
+**Lint kontradiksi.** Dua rule efektif yang dihubungkan edge `contradicts` membuat kompilasi gagal. Lint yang lebih luas ada di WP14.
+
+**Belum ada.** Konteks reviewer memakai ruleset saat ini, bukan versi yang di-pin saat claim (hash di-pin ada di `mpw task show`). Penghitung token sungguhan menggantikan perkiraan byte. Hook `additionalContext` dan injeksi tepat waktu (butir 7) menunggu WP08.

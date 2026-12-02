@@ -9,6 +9,7 @@ pub struct Args {
     options: BTreeMap<String, String>,
     pub json: bool,
     pub help: bool,
+    pub print: bool,
 }
 
 pub fn usage(message: impl Into<String>) -> MpwError {
@@ -24,6 +25,7 @@ impl Args {
             match item.as_str() {
                 "--" => args.words.extend(items.by_ref().cloned()),
                 "--json" => args.json = true,
+                "--print" => args.print = true,
                 "--help" | "-h" => args.help = true,
                 _ => {
                     let Some(option) = item.strip_prefix("--") else {
