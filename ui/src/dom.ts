@@ -1,0 +1,84 @@
+/**
+ * The small slice of the DOM the UI needs, and a builder over it.
+ *
+ * Text only ever reaches the page through `textContent` and `append(string)`, never as
+ * markup, so text from the project log (titles, notes, questions) cannot inject elements.
+ */
+
+export interface DomEvent {
+  preventDefault(): void;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly button?: number;
+}
+
+export interface DomNode {
+  className: string;
+  textContent: string | null;
+  setAttribute(name: string, value: string): void;
+  append(...nodes: unknown[]): void;
+  replaceChildren(...nodes: unknown[]): void;
+  addEventListener(type: string, listener: (event: DomEvent) => void): void;
+}
+
+export interface DomWindow {
+  location: { hash: string };
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+export interface DomDocument {
+  createElement(tagName: string): DomNode;
+  createElementNS(namespace: string, tagName: string): DomNode;
+  defaultView?: DomWindow | null;
+}
+
+/**
+ * Minimal DOM element surface needed by `mount(el, client)`.
+ * Compatible with standard browser `HTMLElement` and lightweight test hosts.
+ */
+export interface MountTarget extends DomNode {
+  ownerDocument: DomDocument;
+}
+
+export type Child = DomNode | string | null | undefined | false;
+
+export interface Props {
+  readonly class?: string;
+  readonly attrs?: Readonly<Record<string, string | number | undefined>>;
+  readonly on?: Readonly<Record<string, (event: DomEvent) => void>>;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export interface Dom {
+  h(tag: string, props?: Props, ...children: Child[]): DomNode;
+  svg(tag: string, props?: Props, ...children: Child[]): DomNode;
+}
+
+export function makeDom(doc: DomDocument): Dom {
+  const fill = (node: DomNode, props: Props, children: Child[]): DomNode => {
+    if (props.class !== undefined) {
+      node.setAttribute("class", props.class);
+    }
+    for (const [name, value] of Object.entries(props.attrs ?? {})) {
+      if (value !== undefined) {
+        node.setAttribute(name, String(value));
+      }
+    }
+    for (const [type, listener] of Object.entries(props.on ?? {})) {
+      node.addEventListener(type, listener);
+    }
+    for (const child of children) {
+      if (child !== null && child !== undefined && child !== false) {
+        node.append(child);
+      }
+    }
+    return node;
+  };
+  return {
+    h: (tag, props = {}, ...children) => fill(doc.createElement(tag), props, children),
+    svg: (tag, props = {}, ...children) => fill(doc.createElementNS(SVG_NS, tag), props, children),
+  };
+}
