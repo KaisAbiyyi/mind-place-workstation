@@ -60,7 +60,7 @@ Tujuh butir keselarasan bersifat mengikat:
 1. **Pembagian peran:** Mind Place tetap "brain and data" tanpa eksekusi model atau orkestrasi agent; seluruh orkestrasi berada di MPW dan terintegrasi lewat port/MCP.
 2. **Satu format:** Spesifikasi CNF tetap dimiliki repo `mind-place`; ekstensi yang dibutuhkan MPW (seperti `kind: rule`) diajukan sebagai proposal CNF v1.1 ke `mind-place` (`ADR-002`, `MPW-WP19`), tidak diubah sepihak.
 3. **Satu identitas sumber:** Transkrip sesi agent memakai algoritma stable source identity Mind Place (`mind-place:source-identity:v1\0` -> `src:v1:<sha256>`) agar evidence ref `{src, msg, span, sha}` tetap valid lintas repo.
-4. **Satu bahasa visual:** UI mengikuti *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS*.
+4. **Satu bahasa visual:** UI mengikuti *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS*. *Diperbarui 2026-12-02 (keputusan owner):* UI MPW adalah konten untuk shell Mind Place UI2; layout dari `docs/ui/workstation-mockup/`, gaya dari Mind Place UI2 (`MPW-WP21`).
 5. **Satu governance:** Aturan di halaman Notion *Projects* dan *Mind Place — Agent Operating Rules* berlaku penuh (claim wajib, peran model planner/reviewer, implementor tidak pernah merge, reviewer merge di-pin ke SHA yang direview).
 6. **Satu board:** Task `MPW-WP01..WP20` berada di database *Mind Place · Execution Tasks* hingga digantikan oleh MPW; ketergantungan lintas track dicatat eksplisit.
 7. **Integrasi lewat jalur rilis:** Perubahan di repo `mind-place` (`MPW-WP19`) masuk melalui integration branch rilis agar hanya memicu satu run kualifikasi 100K.

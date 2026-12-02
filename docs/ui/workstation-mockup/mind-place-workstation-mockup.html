@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mind Place Workstation · UI mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root,[data-theme="light"]{--bg:#fafafa;--surface:#fff;--sunken:#f4f4f5;--line:#e4e4e7;--line2:#d4d4d8;--fg:#18181b;--fg2:#52525b;--fg3:#71717a;--accent:#18181b;--on:#fafafa;--warnbg:#fef6e7;--warn:#8a5a00;--ok:#1f7a4d;--okbg:#edf7f1;--bad:#9f2d2d;--badbg:#fdf2f2;--addbg:#e9f6ee;--delbg:#fbeceb;--scrim:rgba(9,9,11,.38);--shadow:0 12px 40px rgba(9,9,11,.14)}
+[data-theme="dark"]{--bg:#09090b;--surface:#111113;--sunken:#18181b;--line:#27272a;--line2:#3f3f46;--fg:#f4f4f5;--fg2:#a1a1aa;--fg3:#8f8f98;--accent:#f4f4f5;--on:#09090b;--warnbg:#2a2210;--warn:#e8c170;--ok:#5ec796;--okbg:#12261c;--bad:#fca5a5;--badbg:#2a1414;--addbg:#10251a;--delbg:#2a1414;--scrim:rgba(0,0,0,.6);--shadow:0 12px 40px rgba(0,0,0,.5)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 Inter,system-ui,"Segoe UI",Roboto,sans-serif}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.mono{font-family:ui-monospace,"Cascadia Code",Consolas,Menlo,monospace}
+.meta{font-size:13px;color:var(--fg3)}
+.muted{color:var(--fg2)}
+.sr{position:absolute;left:-9999px}
+/* shell */
+.app{display:flex;min-height:100vh}
+.side{flex:0 0 232px;background:var(--surface);border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:4px}
+.logo{display:flex;align-items:center;gap:8px;height:40px;padding:0 8px;margin-bottom:12px;font-weight:600}
+.logo i{width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on);display:grid;place-items:center;font:600 12px Inter,sans-serif;font-style:normal}
+.nav{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:7px;color:var(--fg2);border:0;background:none;text-align:left;width:100%}
+.nav:hover{background:var(--sunken);text-decoration:none}
+.nav[aria-current="page"]{background:var(--sunken);color:var(--fg);font-weight:500}
+.badge{font-size:12px;font-weight:600;background:var(--accent);color:var(--on);border-radius:9999px;padding:0 7px}
+.wrap{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
+.top{height:56px;border-bottom:1px solid var(--line);background:var(--surface);display:flex;align-items:center;gap:12px;padding:0 24px;position:sticky;top:0;z-index:5}
+.crumb{flex:1 1 auto;font-size:13px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb b{color:var(--fg);font-weight:400}
+.search{height:36px;min-width:240px;border:1px solid var(--line);background:var(--sunken);color:var(--fg3);border-radius:7px;text-align:left;padding:0 12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.icon-btn{height:36px;width:36px;border-radius:7px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center}
+.screen{display:none}.screen.on{display:block}
+.page{padding:32px 24px 48px;max-width:1180px;width:100%}
+.h1{margin:0;font-size:28px;font-weight:600;line-height:1.2}
+.h2{margin:0;font-size:16px;font-weight:600}
+.lead{margin:8px 0 0;color:var(--fg2)}
+.stack{display:flex;flex-direction:column;gap:24px}
+.split{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.grow{flex:999 1 560px;min-width:0}
+.aside{flex:1 1 300px;min-width:0;max-width:400px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.pad{padding:16px}
+.row{display:flex;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+a.row:hover{background:var(--sunken);text-decoration:none}
+.grp{padding:8px 16px;font-size:12px;font-weight:600;color:var(--fg3);background:var(--sunken);border-bottom:1px solid var(--line);letter-spacing:.02em}
+.tag{font-size:12px;font-weight:500;padding:2px 8px;border-radius:9999px;white-space:nowrap;background:var(--sunken);border:1px solid var(--line);color:var(--fg)}
+.tag.ok{background:var(--okbg);color:var(--ok);border-color:transparent}
+.tag.warn{background:var(--warnbg);color:var(--warn);border-color:transparent}
+.tag.bad{background:var(--badbg);color:var(--bad);border-color:transparent}
+.btn{height:36px;padding:0 14px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.btn:hover{text-decoration:none;background:var(--sunken)}
+.btn.primary{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.btn.primary:hover{opacity:.9}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--fg2)}
+.btn.danger{color:var(--bad)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.bar{height:6px;background:var(--sunken);border-radius:9999px;overflow:hidden}.bar>i{display:block;height:100%;background:var(--fg);border-radius:9999px}
+.kv{display:flex;justify-content:space-between;gap:12px}.kv>span:first-child{color:var(--fg3)}.kv>span:last-child{font-weight:500;text-align:right}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line)}
+.tab{padding:10px 12px;color:var(--fg2);border:0;background:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab[aria-selected="true"]{color:var(--fg);font-weight:500;border-bottom-color:var(--fg)}
+.seg{display:inline-flex;gap:4px;background:var(--sunken);border-radius:7px;padding:4px}
+.seg button{height:32px;border:0;border-radius:6px;background:transparent;color:var(--fg2);padding:0 12px}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--fg);font-weight:500;box-shadow:0 1px 2px rgba(9,9,11,.12)}
+.chip{height:34px;border:1px solid var(--line2);border-radius:7px;background:var(--surface);padding:0 12px}
+.chip[aria-pressed="true"]{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:500}
+.check{display:flex;gap:10px;align-items:flex-start}
+.box{width:16px;height:16px;border:1px solid var(--line2);border-radius:4px;flex:none;margin-top:2px;display:grid;place-items:center;font-size:11px}
+.box.on{background:var(--fg);border-color:var(--fg);color:var(--bg)}
+.empty{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:32px 16px}
+.ring{width:40px;height:40px;border-radius:9999px;border:2px solid var(--line2)}
+/* lanes */
+.lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.lane{display:flex;flex-direction:column;gap:8px}
+.lane-h{display:flex;justify-content:space-between;align-items:baseline}
+.tcard{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;text-align:left}
+a.tcard:hover{border-color:var(--line2);text-decoration:none}
+.tcard.blocked{border-style:dashed;border-color:var(--line2)}
+.tcard .top-l{display:flex;justify-content:space-between;gap:8px;align-items:center}
+/* rules */
+.ver{display:flex;gap:12px;width:100%;border:0;background:transparent;border-radius:7px;padding:8px 10px;text-align:left}
+.ver:hover{background:var(--sunken)}
+.ver[aria-pressed="true"]{background:var(--sunken)}
+.rail{width:14px;flex:none;display:none;justify-content:center;position:relative}
+.graph .rail{display:flex}
+.rail::before{content:"";position:absolute;top:-8px;bottom:-8px;left:6px;border-left:2px solid var(--line2)}
+.rail.side::before{border-left-style:dashed}
+.dot{width:10px;height:10px;border-radius:9999px;margin-top:6px;background:var(--fg);border:2px solid var(--fg);position:relative;z-index:1}
+.dot.hollow{background:var(--surface)}
+.graph .ver.branch{padding-left:38px}
+.diffline{border-radius:7px;padding:10px 12px}
+/* dialog */
+.scrim{position:fixed;inset:0;background:var(--scrim);display:none;align-items:flex-start;justify-content:center;padding:48px 16px;overflow:auto;z-index:20}
+.scrim.on{display:flex}
+.dialog{width:100%;max-width:620px;background:var(--surface);border-radius:14px;box-shadow:var(--shadow)}
+.dialog header{padding:24px 24px 16px;border-bottom:1px solid var(--line)}
+.dialog .body{padding:24px;display:flex;flex-direction:column;gap:24px}
+.dialog footer{padding:16px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:12px}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+legend{font-weight:500;padding:0;margin-bottom:8px}
+.agent{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);text-align:left}
+.agent[aria-pressed="true"]{border:2px solid var(--fg);padding:11px 13px}
+.banner{border-radius:7px;padding:10px 12px;font-size:13px}
+.banner.warn{background:var(--warnbg);color:var(--warn)}
+/* session (Codex-style) */
+.sess{display:grid;grid-template-columns:272px minmax(0,1fr) 400px;height:calc(100vh - 56px)}
+.threads{border-right:1px solid var(--line);background:var(--surface);overflow:auto;padding:12px 8px}
+.threads .new{width:100%;margin-bottom:12px}
+.th-proj{font-size:12px;font-weight:600;color:var(--fg3);padding:12px 8px 4px;letter-spacing:.02em}
+.thread{display:flex;gap:10px;align-items:flex-start;width:100%;border:0;background:transparent;border-radius:7px;padding:8px;text-align:left}
+.thread:hover{background:var(--sunken)}
+.thread[aria-current="true"]{background:var(--sunken)}
+.thread .t{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread .s{font-size:12px;color:var(--fg3)}
+.sd{width:8px;height:8px;border-radius:9999px;flex:none;margin-top:7px;background:var(--fg3)}
+.sd.run{background:var(--fg);animation:pulse 1.4s ease-in-out infinite}
+.sd.wait{background:var(--warn)}
+.sd.bad{background:var(--bad)}
+.sd.done{background:var(--ok)}
+@keyframes pulse{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.sd.run{animation:none}}
+.convo{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+.convo-h{display:flex;gap:12px;align-items:center;padding:12px 24px;border-bottom:1px solid var(--line);background:var(--surface);flex-wrap:wrap}
+.convo-h .title{flex:1 1 260px;min-width:0}
+.convo-h .acts{display:flex;gap:8px;align-items:center;flex:none}
+.rv-toggle{display:none}
+.pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:9999px;border:1px solid var(--line);background:var(--surface);font-size:12px;color:var(--fg2);white-space:nowrap}
+.scroll{flex:1 1 auto;overflow:auto;padding:24px}
+.msgs{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.u{align-self:flex-end;max-width:85%;background:var(--sunken);border-radius:14px 14px 4px 14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.a{display:flex;flex-direction:column;gap:10px}
+.a p{margin:0}
+details.work{border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+details.work>summary{list-style:none;cursor:pointer;padding:10px 14px;display:flex;align-items:center;gap:8px;color:var(--fg2);font-size:13px}
+details.work>summary::-webkit-details-marker{display:none}
+details.work>summary svg{width:14px;height:14px;flex:none}
+details.work>summary::after{content:"›";margin-left:auto;transition:transform .15s}
+details.work[open]>summary::after{transform:rotate(90deg)}
+.steps{border-top:1px solid var(--line);padding:8px 14px 12px;display:flex;flex-direction:column;gap:2px}
+.step{display:flex;gap:10px;align-items:baseline;font-size:13px;padding:4px 0}
+.step svg{flex:none;width:14px;height:14px;position:relative;top:2px;color:var(--fg3)}
+.step .out{font-size:12px;color:var(--fg3);margin-left:24px;margin-top:-2px}
+.add{color:var(--ok)}.del{color:var(--bad)}
+.perm{background:var(--warnbg);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;color:var(--fg)}
+.perm .code{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;font-size:13px}
+.perm .acts{display:flex;gap:8px;flex-wrap:wrap}
+.resolved{font-size:13px;color:var(--fg3);display:flex;gap:8px;align-items:center}
+.compose{padding:12px 24px 20px;background:var(--bg)}
+.compose .box2{max-width:760px;margin:0 auto;background:var(--surface);border:1px solid var(--line2);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.compose textarea{border:0;resize:none;background:transparent;color:var(--fg);font:inherit;min-height:44px;outline:none}
+.compose .tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.send{margin-left:auto;width:36px;height:36px;border-radius:9999px;border:0;background:var(--accent);color:var(--on);display:grid;place-items:center}
+.review{border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;min-width:0}
+.review .tabs{padding:0 16px}
+.rv-body{flex:1 1 auto;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.file{display:flex;gap:8px;align-items:center;width:100%;border:0;background:transparent;border-radius:7px;padding:8px;text-align:left;font-size:13px}
+.file:hover,.file[aria-pressed="true"]{background:var(--sunken)}
+.file .n{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diff{border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:12px}
+.diff .dh{padding:8px 10px;background:var(--sunken);border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+.dl{display:grid;grid-template-columns:36px 1fr;white-space:pre;overflow-x:auto}
+.dl span:first-child{color:var(--fg3);text-align:right;padding-right:8px;user-select:none}
+.dl.add{background:var(--addbg);color:var(--fg)}
+.dl.del{background:var(--delbg);color:var(--fg)}
+.rv-foot{border-top:1px solid var(--line);padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+.drawer{border-top:1px solid var(--line);background:#09090b;color:#e4e4e7;font-size:12px;padding:12px 24px;max-height:180px;overflow:auto;display:none}
+.drawer.on{display:block}
+@media (max-width:1240px){.rv-toggle{display:inline-flex}.sess{grid-template-columns:240px minmax(0,1fr)}.review{display:none}.sess.show-rv{grid-template-columns:240px minmax(0,1fr) 360px}.sess.show-rv .review{display:flex}}
+@media (max-width:900px){.side{display:none}.sess{grid-template-columns:minmax(0,1fr)}.threads{display:none}.lanes{grid-template-columns:1fr}.search{min-width:0}}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="Navigasi utama">
+    <div class="logo"><i>MP</i>Workstation</div>
+    <a class="nav" href="#home" data-nav="home">Beranda</a>
+    <a class="nav" href="#project" data-nav="project">Proyek</a>
+    <a class="nav" href="#session" data-nav="session">Sesi agent <span class="meta">6</span></a>
+    <a class="nav" href="#home" data-nav="inbox">Butuh kamu <span class="badge">3</span></a>
+    <a class="nav" href="#home" data-nav="skills">Skills</a>
+    <a class="nav" href="#home" data-nav="ledger">Ledger</a>
+    <a class="nav" href="#home" data-nav="settings">Pengaturan</a>
+  </nav>
+
+  <div class="wrap">
+    <header class="top">
+      <nav class="crumb" aria-label="Breadcrumb" id="crumb">Beranda</nav>
+      <button class="search" type="button">Cari task, rule, sesi… <span class="mono" style="font-size:12px">Ctrl K</span></button>
+      <button class="icon-btn" type="button" id="themeBtn" aria-label="Ganti tema terang/gelap">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+    </header>
+
+    <!-- ============ BERANDA ============ -->
+    <section class="screen" id="s-home" aria-label="Beranda">
+      <div class="page split">
+        <div class="grow stack">
+          <div>
+            <h1 class="h1">Beranda</h1>
+            <p class="lead">3 hal butuh kamu. 4 agent sedang bekerja di 3 proyek.</p>
+          </div>
+          <section class="stack" style="gap:12px" aria-labelledby="h-needs">
+            <h2 class="h2" id="h-needs">Butuh kamu</h2>
+            <div class="card">
+              <div class="row">
+                <span class="tag warn">Minta izin</span>
+                <div class="grow" style="flex:1 1 auto"><div style="font-weight:500">Claude A ingin menjalankan <code class="mono" style="font-size:13px">cargo test</code></div><div class="meta">MP-9F · Mind Place · 2 menit lalu</div></div>
+                <a class="btn primary" href="#session">Buka sesi</a>
+              </div>
+              <div class="row">
+                <span class="tag bad">Review gagal</span>
+                <div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">2 temuan blocking, melanggar R-014</div><div class="meta">MP-7MCP-FIX-01 · Mind Place · reviewer Sonnet 5.5</div></div>
+                <a class="btn" href="#session">Lihat</a>
+              </div>
+              <div class="row">
+                <span class="tag bad">CI merah</span>
+                <div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">Gagal 3 kali berturut-turut</div><div class="meta">CINE-026 · CineMatch · e2e-firefox</div></div>
+                <a class="btn" href="#project">Lihat</a>
+              </div>
+            </div>
+          </section>
+          <section class="stack" style="gap:12px" aria-labelledby="h-work">
+            <h2 class="h2" id="h-work">Sedang dikerjakan</h2>
+            <div class="card">
+              <div class="grp" style="border-radius:10px 10px 0 0">MIND PLACE</div>
+              <a class="row" href="#session"><span class="mono meta" style="width:96px">MP-9F</span><div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">Portable export/import dan migrasi skema</div><div class="meta">Checkpoint: exporter selesai, menulis tes round-trip · 14 mnt</div></div><span class="meta">Claude A · Opus 5.5</span><span class="tag warn">Menunggu kamu</span></a>
+              <a class="row" href="#session"><span class="mono meta" style="width:96px">MP-UI2-05</span><div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">Memory: list, cards, detail page</div><div class="meta">Checkpoint: kartu memory selesai, sedang empty state · 38 mnt</div></div><span class="meta">Claude B · Opus 5.5</span><span class="tag">In Progress</span></a>
+              <div class="grp">MIND PLACE WORKSTATION</div>
+              <div class="row"><span class="mono meta" style="width:96px">MPW-WP01</span><div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">Repo bootstrap, ADR and CI</div><div class="meta">Checkpoint: ADR-001 selesai, menulis workflow CI · 52 mnt</div></div><span class="meta">Human · Kais</span><span class="tag">Claimed</span></div>
+              <div class="grp">SIBAMBO</div>
+              <div class="row"><span class="mono meta" style="width:96px">SIB-WP07</span><div style="flex:1 1 auto;min-width:0"><div style="font-weight:500">Local agent modeling: tool contract</div><div class="meta">Checkpoint: menulis tes kontrak · 1 jam 14 mnt</div></div><span class="meta">Antigravity</span><span class="tag">In Progress</span></div>
+            </div>
+          </section>
+          <section class="stack" style="gap:12px" aria-labelledby="h-proj">
+            <h2 class="h2" id="h-proj">Proyek</h2>
+            <div class="card">
+              <a class="row" href="#project"><div style="flex:1 1 auto"><div style="font-weight:500">Mind Place</div><div class="meta">Now 23 · Up Next 17 · 9 selesai dalam 7 hari</div></div><span class="tag ok">Bergerak</span></a>
+              <div class="row"><div style="flex:1 1 auto"><div style="font-weight:500">Mind Place Workstation</div><div class="meta">Now 1 · Up Next 1 · proyek baru</div></div><span class="tag ok">Bergerak</span></div>
+              <div class="row"><div style="flex:1 1 auto"><div style="font-weight:500">CineMatch</div><div class="meta">Now 4 · Up Next 3 · CI merah sejak kemarin</div></div><span class="tag warn">Perlu dilihat</span></div>
+              <div class="row"><div style="flex:1 1 auto"><div style="font-weight:500">Naratia</div><div class="meta">Now 2 · tidak ada checkpoint 6 hari</div></div><span class="tag warn">Kelamaan</span></div>
+            </div>
+          </section>
+        </div>
+        <aside class="aside stack" style="gap:12px" aria-labelledby="h-pace">
+          <h2 class="h2" id="h-pace">Kuota agent hari ini</h2>
+          <div class="card pad stack" style="gap:16px">
+            <div class="stack" style="gap:6px"><div class="kv"><span style="color:var(--fg);font-weight:500">Claude A</span><span class="tag ok">Sesuai pace</span></div><div class="bar"><i style="width:58%"></i></div><div class="meta">Mingguan 58% · 5 jam 21% · reset Jumat</div></div>
+            <div class="stack" style="gap:6px"><div class="kv"><span style="color:var(--fg);font-weight:500">Claude B</span><span class="tag warn">Di atas pace</span></div><div class="bar"><i style="width:91%"></i></div><div class="meta">Mingguan 91% · 5 jam 40% · reset 3 hari lagi</div></div>
+            <div class="stack" style="gap:6px"><div class="kv"><span style="color:var(--fg);font-weight:500">Antigravity</span><span class="tag">Tidak diketahui</span></div><div class="meta">Belum ada data dari limit tracker</div></div>
+            <p class="muted" style="margin:0;font-size:13px;border-top:1px solid var(--line);padding-top:12px">Pace hanya saran. Kamu tetap bisa menjalankan agent walau di atas pace.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ PROYEK ============ -->
+    <section class="screen" id="s-project" aria-label="Proyek Mind Place">
+      <div class="page stack">
+        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+          <div style="flex:1 1 400px"><h1 class="h1">Mind Place</h1><p class="lead">Arsip percakapan AI lokal dan memori utama. Repo KaisAbiyyi/mind-place.</p></div>
+          <a class="btn" href="#session">Chat dengan agent</a>
+          <button class="btn primary" type="button">Rencanakan dengan planner</button>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Bagian proyek">
+          <a class="tab" role="tab" aria-selected="true" href="#project">Task</a>
+          <a class="tab" role="tab" aria-selected="false" href="#rules">Rules</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Skills</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Ledger</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Pengaturan</a>
+        </div>
+        <div class="lanes">
+          <section class="lane" aria-labelledby="l1">
+            <div class="lane-h"><h2 class="h2" id="l1">Last Done</h2><span class="meta">5 terbaru</span></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-R1-WP03</span><span class="add" style="font-size:12px;font-weight:500">Done</span></div><div style="font-weight:500">Topic model dan curated node store</div><div class="meta">Merge 37fc5c6 · 29 Nov</div></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-R1-WP02</span><span class="add" style="font-size:12px;font-weight:500">Done</span></div><div style="font-weight:500">Local read: Claude Code dan Antigravity</div><div class="meta">Merge 405a57b · 28 Nov</div></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-UI2-09</span><span class="add" style="font-size:12px;font-weight:500">Done</span></div><div style="font-weight:500">Connections: capture, AI access</div><div class="meta">PR #208 · 27 Nov</div></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-PAR-01</span><span class="add" style="font-size:12px;font-weight:500">Done</span></div><div style="font-weight:500">Provider-parity contract</div><div class="meta">Merge 77d626a · 26 Nov</div></div>
+          </section>
+          <section class="lane" aria-labelledby="l2">
+            <div class="lane-h"><h2 class="h2" id="l2">Now</h2><span class="meta">5 dari 23 · paling penting dulu</span></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-7MCP-FIX-01 · P1</span><span class="tag bad">Review gagal</span></div><div style="font-weight:500">Owner access tidak gagal saat client sibuk</div><div class="meta">Claude A · siklus review ke-2</div></div>
+            <a class="tcard" href="#session"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-9F · P1</span><span class="tag warn">Menunggu kamu</span></div><div style="font-weight:500">Portable export/import dan migrasi</div><div class="meta">Claude A · In Progress · 14 mnt</div></a>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-UI2-05 · P1</span><span class="tag">In Progress</span></div><div style="font-weight:500">Memory: list, cards, detail page</div><div class="meta">Claude B · 38 mnt</div></div>
+            <div class="tcard"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-UI2-06 · P1</span><span class="tag">Review</span></div><div style="font-weight:500">Archive dan chat reader</div><div class="meta">Reviewer Sonnet 5.5 · 12 mnt</div></div>
+            <a class="tcard" href="#task"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-SEC-13 · P2</span><span class="tag">Ready</span></div><div style="font-weight:500">Password-bound vault key</div><div class="meta">Belum diambil · 9 hari</div></a>
+            <button class="btn ghost" type="button" style="border:1px solid var(--line)">Muat 18 lagi</button>
+          </section>
+          <section class="lane" aria-labelledby="l3">
+            <div class="lane-h"><h2 class="h2" id="l3">Up Next</h2><span class="meta">5 dari 17</span></div>
+            <div class="tcard blocked"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-R1-WP04 · P1</span><span class="meta" style="font-size:12px">Blocked</span></div><div style="font-weight:500">Curation plan dan ingest gate</div><div class="meta">Menunggu MP-R1-WP03-F1</div></div>
+            <div class="tcard blocked"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-R1-WP07 · P1</span><span class="meta" style="font-size:12px">Blocked</span></div><div style="font-weight:500">Constellation dari curated node</div><div class="meta">Menunggu MP-R1-WP03</div></div>
+            <div class="tcard blocked"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-UI2-08 · P2</span><span class="meta" style="font-size:12px">Blocked</span></div><div style="font-weight:500">Sources: folder dan file picker</div><div class="meta">Menunggu MP-UI2-BG-03</div></div>
+            <div class="tcard blocked"><div class="top-l"><span class="mono meta" style="font-size:12px">MP-UI2-11 · P2</span><span class="meta" style="font-size:12px">Blocked</span></div><div style="font-weight:500">Home, setup checklist, Search v2</div><div class="meta">Menunggu MP-UI2-05, MP-UI2-06</div></div>
+            <button class="btn ghost" type="button" style="border:1px solid var(--line)">Muat 13 lagi</button>
+          </section>
+        </div>
+        <a class="card pad" href="#rules" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+          <div style="flex:1 1 400px"><div style="font-weight:500">Rules proyek · versi 14</div><div class="meta">23 clause aktif. Terakhir: R-014 diubah 28 Nov oleh planner Opus 5.5.</div></div>
+          <span style="font-size:13px;font-weight:500">Lihat rule chain</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- ============ RULES ============ -->
+    <section class="screen" id="s-rules" aria-label="Rule chain">
+      <div class="page stack">
+        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+          <div style="flex:1 1 400px"><h1 class="h1">Mind Place</h1><p class="lead">Rules tidak pernah diedit. Setiap perubahan jadi versi baru, dan riwayatnya dipakai agent untuk belajar.</p></div>
+          <button class="btn primary" type="button">Usulkan versi baru</button>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Bagian proyek">
+          <a class="tab" role="tab" aria-selected="false" href="#project">Task</a>
+          <a class="tab" role="tab" aria-selected="true" href="#rules">Rules</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Skills</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Ledger</a>
+          <a class="tab" role="tab" aria-selected="false" href="#project">Pengaturan</a>
+        </div>
+        <div class="split">
+          <section style="flex:1 1 420px;min-width:0" class="stack" aria-labelledby="h-chain">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 class="h2" id="h-chain">Riwayat versi</h2>
+              <div class="seg" role="group" aria-label="Tampilan"><button type="button" aria-pressed="true" data-view="list">Daftar</button><button type="button" aria-pressed="false" data-view="graph">Graf</button></div>
+            </div>
+            <div class="card" style="padding:8px" id="verList"></div>
+          </section>
+          <div style="flex:1 1 420px;min-width:0" class="stack">
+            <section class="card pad stack" style="gap:12px" aria-labelledby="h-ver" id="verDetail"></section>
+            <section class="card pad stack" style="gap:12px" aria-labelledby="h-eff">
+              <h2 class="h2" id="h-eff">Yang dibaca agent sekarang</h2>
+              <p class="muted" style="margin:0;font-size:13px">23 clause aktif dikompilasi per peran. Riwayat di kiri tidak ikut dikirim.</p>
+              <div class="stack" style="gap:4px"><div class="kv" style="font-size:13px"><span style="color:var(--fg)">Implementor</span><span class="meta" style="font-weight:400">1.420 / 2.000 token</span></div><div class="bar"><i style="width:71%"></i></div></div>
+              <div class="stack" style="gap:4px"><div class="kv" style="font-size:13px"><span style="color:var(--fg)">Reviewer</span><span class="meta" style="font-weight:400">980 / 1.500 token</span></div><div class="bar"><i style="width:65%"></i></div></div>
+              <div class="stack" style="gap:4px"><div class="kv" style="font-size:13px"><span style="color:var(--fg)">Planner</span><span class="meta" style="font-weight:400">2.310 / 3.000 token</span></div><div class="bar"><i style="width:77%"></i></div></div>
+              <div class="banner warn">2 clause jarang membantu dalam 20 task terakhir dan akan keluar dari kompilasi. <a href="#rules" style="font-weight:500;text-decoration:underline">Tinjau</a></div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ TASK ============ -->
+    <section class="screen" id="s-task" aria-label="Detail task">
+      <div class="page split">
+        <div class="grow stack" style="max-width:720px">
+          <div class="stack" style="gap:8px">
+            <span class="mono meta">MP-SEC-13</span>
+            <h1 class="h1">Password-bound vault key</h1>
+            <p class="lead" style="margin:0">Kunci vault dibungkus password owner secara kriptografis, jadi strict unlock jadi default.</p>
+          </div>
+          <ol aria-label="Status" style="list-style:none;margin:0;padding:0;display:flex;gap:8px;flex-wrap:wrap;font-size:13px">
+            <li class="tag" style="background:var(--accent);color:var(--on);border-color:var(--accent);padding:4px 10px">Ready</li>
+            <li class="tag" style="color:var(--fg3);background:transparent;padding:4px 10px">Claimed</li>
+            <li class="tag" style="color:var(--fg3);background:transparent;padding:4px 10px">In Progress</li>
+            <li class="tag" style="color:var(--fg3);background:transparent;padding:4px 10px">Review</li>
+            <li class="tag" style="color:var(--fg3);background:transparent;padding:4px 10px">Done</li>
+          </ol>
+          <div style="display:flex;gap:12px;flex-wrap:wrap">
+            <button class="btn primary" type="button" id="openDispatch" style="height:40px;padding:0 16px">Kerjakan task ini</button>
+            <button class="btn" type="button" style="height:40px;padding:0 16px">Salin prompt</button>
+          </div>
+          <section class="card pad stack" style="gap:12px" aria-labelledby="t-acc">
+            <h2 class="h2" id="t-acc">Yang harus selesai</h2>
+            <div class="check"><span class="box"></span>Vault key dibungkus kunci turunan password (KDF terukur)</div>
+            <div class="check"><span class="box"></span>Migrasi dari mode lama tanpa kehilangan data</div>
+            <div class="check"><span class="box"></span>Password salah tidak membocorkan informasi apa pun</div>
+            <div class="check"><span class="box"></span>Tes keamanan lolos dan review independen PASS</div>
+            <p class="meta" style="margin:0">Checklist ini juga dipakai Stop-gate: agent tidak bisa menyatakan selesai sebelum semuanya tercentang.</p>
+          </section>
+          <section class="card pad stack" style="gap:12px" aria-labelledby="t-rules">
+            <div class="kv"><h2 class="h2" id="t-rules">Rules untuk task ini</h2><a href="#rules" style="font-size:13px">Lihat chain</a></div>
+            <div style="display:flex;gap:12px"><span class="mono meta" style="width:48px;flex:none">T-01</span><span>Perubahan di <code class="mono">crates/security-core</code> wajib review independen sebelum acceptance.</span></div>
+            <div style="display:flex;gap:12px"><span class="mono meta" style="width:48px;flex:none">T-02</span><span>Jangan pernah menulis password atau kunci ke log.</span></div>
+            <p class="meta" style="margin:0;border-top:1px solid var(--line);padding-top:12px">Mewarisi rules proyek. Versi yang berlaku dikunci saat task di-claim, dan reviewer menilai pakai versi itu.</p>
+          </section>
+          <section class="card empty" aria-labelledby="t-hist">
+            <div class="ring" aria-hidden="true"></div>
+            <h2 class="h2" id="t-hist">Belum pernah dikerjakan</h2>
+            <p class="muted" style="margin:0;max-width:420px">Sesi agent, pemakaian token, dan hasil review akan muncul di sini setelah task ini dijalankan.</p>
+          </section>
+        </div>
+        <aside class="aside card pad stack" style="gap:14px" aria-label="Info task">
+          <div class="h2">Info</div>
+          <div class="kv"><span>Kepentingan</span><span>P2 · diatur planner</span></div>
+          <div class="kv"><span>Di Ready sejak</span><span>9 hari</span></div>
+          <div class="kv"><span>Lingkungan</span><span>Cloud</span></div>
+          <div class="stack" style="gap:8px;border-top:1px solid var(--line);padding-top:14px"><span class="meta" style="font-size:14px">Prasyarat</span><div class="kv"><span class="mono" style="color:var(--fg);font-size:13px">MP-9B</span><span class="add" style="font-size:13px">Done</span></div></div>
+          <div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:14px"><span class="meta" style="font-size:14px">Membuka</span><span class="mono" style="font-size:13px">MP-UX-05 · MP-9L1 · MP-10E</span></div>
+          <div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:14px"><span class="meta" style="font-size:14px">Resource lock</span><span class="mono" style="font-size:13px">crypto-migration · bebas</span></div>
+          <button class="btn ghost" type="button" aria-expanded="false" style="justify-content:flex-start;padding:0;border-top:1px solid var(--line);border-radius:0;padding-top:14px;height:auto">Detail teknis ›</button>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ SESI (gaya Codex app) ============ -->
+    <section class="screen" id="s-session" aria-label="Sesi agent">
+      <div class="sess" id="sess">
+        <aside class="threads" aria-label="Thread agent">
+          <button class="btn new" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Thread baru
+          </button>
+          <div class="th-proj">MIND PLACE</div>
+          <button class="thread" type="button" aria-current="true"><span class="sd wait" id="curDot"></span><span style="min-width:0"><span class="t" style="display:block">MP-9F · Portable export</span><span class="s" id="curState">Menunggu izin · Claude A</span></span></button>
+          <button class="thread" type="button"><span class="sd run"></span><span style="min-width:0"><span class="t" style="display:block">MP-UI2-05 · Memory list</span><span class="s">Bekerja · Claude B</span></span></button>
+          <button class="thread" type="button"><span class="sd run"></span><span style="min-width:0"><span class="t" style="display:block">Review MP-UI2-06</span><span class="s">Mereview · Sonnet 5.5</span></span></button>
+          <button class="thread" type="button"><span class="sd bad"></span><span style="min-width:0"><span class="t" style="display:block">MP-7MCP-FIX-01</span><span class="s">Review gagal · 2 temuan</span></span></button>
+          <div class="th-proj">MIND PLACE WORKSTATION</div>
+          <button class="thread" type="button"><span class="sd"></span><span style="min-width:0"><span class="t" style="display:block">Chat proyek: struktur crate</span><span class="s">Selesai · 2 jam lalu</span></span></button>
+          <div class="th-proj">SIBAMBO</div>
+          <button class="thread" type="button"><span class="sd run"></span><span style="min-width:0"><span class="t" style="display:block">SIB-WP07 · Tool contract</span><span class="s">Bekerja · Antigravity</span></span></button>
+          <button class="thread" type="button"><span class="sd done"></span><span style="min-width:0"><span class="t" style="display:block">SIB-WP06 · Benchmark loader</span><span class="s">Done · kemarin</span></span></button>
+        </aside>
+
+        <div class="convo">
+          <div class="convo-h">
+            <div class="title">
+              <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="mono meta">MP-9F</span> Portable export/import dan migrasi skema</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+                <span class="pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 4-12 6"/></svg><span class="mono">mp/9f-portable</span></span>
+                <span class="pill">Worktree</span>
+                <span class="pill">Rules v14 · task v2, dikunci</span>
+              </div>
+            </div>
+            <div class="acts">
+              <span class="tag warn" id="sessTag">Menunggu kamu</span>
+              <button class="btn" type="button" id="termBtn" aria-expanded="false">Terminal</button>
+              <button class="btn rv-toggle" type="button" id="rvBtn">Review</button>
+            </div>
+          </div>
+
+          <div class="scroll" id="scroll">
+            <div class="msgs" id="msgs">
+              <div class="u">
+                <div>Kerjakan <b>MP-9F</b> · Portable export/import dan migrasi skema</div>
+                <details>
+                  <summary class="meta" style="cursor:pointer">Brief dari Workstation · 9 rules · 2 skills · 2.170 token</summary>
+                  <div class="meta" style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
+                    <span>Tujuan: vault bisa dipindah ke instalasi baru tanpa kehilangan data.</span>
+                    <span>Rules: R-007 arsip immutable · R-014 implementor tidak merge · T-01 · T-02 …</span>
+                    <span>Syarat selesai: 4 item (lihat panel kanan).</span>
+                  </div>
+                </details>
+              </div>
+
+              <div class="a">
+                <p>Oke. Aku mulai dengan membaca format arsip dan skema state, lalu menulis exporter dulu sebelum importer.</p>
+                <details class="work">
+                  <summary><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Bekerja 9 menit · 7 langkah</summary>
+                  <div class="steps">
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Membaca <span class="mono">crates/archive-core/src/store.rs</span></span></div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Membaca <span class="mono">crates/state-core/src/lib.rs</span></span></div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Menjalankan <span class="mono">mpw rule show R-007</span></span></div>
+                    <div class="step out">R-007 · Arsip mentah immutable; state.sqlite3 = authority; index bisa di-rebuild</div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Mengedit <span class="mono">crates/state-core/src/export.rs</span> <span class="add mono">+142</span> <span class="del mono">−0</span></span></div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span>Checkpoint: <i>Exporter selesai, menulis tes round-trip</i></span></div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Mengedit <span class="mono">crates/state-core/tests/portable_roundtrip.rs</span> <span class="add mono">+88</span> <span class="del mono">−0</span></span></div>
+                    <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Mengedit <span class="mono">crates/state-core/src/lib.rs</span> <span class="add mono">+3</span> <span class="del mono">−1</span></span></div>
+                  </div>
+                </details>
+                <p>Exporter sudah jadi: vault diekspor ke paket portable terenkripsi, dan arsip mentah ikut apa adanya tanpa diubah (R-007, T-01). Sekarang aku perlu menjalankan tes round-trip.</p>
+              </div>
+
+              <div id="permSlot">
+                <div class="perm" role="alert" aria-labelledby="perm-h">
+                  <div style="display:flex;gap:8px;align-items:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg><span id="perm-h" style="font-weight:600">Claude ingin menjalankan perintah</span></div>
+                  <div class="code mono">cargo test -p mind-place-state portable</div>
+                  <div class="meta" style="color:var(--fg2)">Jalan di worktree <span class="mono">mp-9f</span>. Tidak menyentuh file di luar worktree.</div>
+                  <div class="acts">
+                    <button class="btn" type="button" data-perm="deny">Tolak</button>
+                    <button class="btn primary" type="button" data-perm="once">Izinkan sekali</button>
+                    <button class="btn" type="button" data-perm="session">Izinkan untuk sesi ini</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer mono" id="drawer" aria-label="Terminal mentah">
+            <div style="color:#a1a1aa">claude · Opus 5.5 · effort high · ~/mpw/worktrees/mind-place/mp-9f</div>
+            <div>● Edit crates/state-core/src/lib.rs (+3 −1)</div>
+            <div>● Bash cargo test -p mind-place-state portable</div>
+            <div style="color:#e8c170">  ⎿ Menunggu izin…</div>
+          </div>
+
+          <div class="compose">
+            <div class="box2">
+              <label for="ta" class="sr">Pesan untuk agent</label>
+              <textarea id="ta" rows="2" placeholder="Balas, beri arahan, atau ketik / untuk perintah…"></textarea>
+              <div class="tools">
+                <button class="pill" type="button">Claude A · Opus 5.5 ▾</button>
+                <button class="pill" type="button">Effort: High ▾</button>
+                <button class="pill" type="button">Akses: worktree ▾</button>
+                <span class="meta" style="font-size:12px">84,2 rb token masuk · 61,0 rb dari cache</span>
+                <button class="send" type="button" aria-label="Kirim"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="review" aria-label="Panel review">
+          <div class="tabs" role="tablist">
+            <button class="tab" role="tab" aria-selected="true" data-rv="changes">Perubahan <span class="meta">3</span></button>
+            <button class="tab" role="tab" aria-selected="false" data-rv="done">Syarat selesai <span class="meta" id="doneCount">1/4</span></button>
+            <button class="tab" role="tab" aria-selected="false" data-rv="info">Info</button>
+          </div>
+          <div class="rv-body" id="rv-changes">
+            <div class="kv" style="font-size:13px"><span>Perubahan belum di-commit</span><span class="mono"><span class="add">+233</span> <span class="del">−1</span></span></div>
+            <div>
+              <button class="file" type="button" aria-pressed="true"><span class="n mono">state-core/src/export.rs</span><span class="mono add">+142</span></button>
+              <button class="file" type="button" aria-pressed="false"><span class="n mono">state-core/tests/portable_roundtrip.rs</span><span class="mono add">+88</span></button>
+              <button class="file" type="button" aria-pressed="false"><span class="n mono">state-core/src/lib.rs</span><span class="mono"><span class="add">+3</span> <span class="del">−1</span></span></button>
+            </div>
+            <div class="diff mono">
+              <div class="dh"><span>export.rs</span><span class="meta" style="font-size:12px">baris 1–12 dari 142</span></div>
+              <div class="dl add"><span>1</span><span>+//! Portable export: encrypted, verifiable.</span></div>
+              <div class="dl add"><span>2</span><span>+use crate::vault::VaultKey;</span></div>
+              <div class="dl add"><span>3</span><span>+use archive_core::RawArchive;</span></div>
+              <div class="dl add"><span>4</span><span>+</span></div>
+              <div class="dl add"><span>5</span><span>+pub struct PortablePackage {</span></div>
+              <div class="dl add"><span>6</span><span>+    pub manifest: Manifest,</span></div>
+              <div class="dl add"><span>7</span><span>+    pub state: EncryptedBlob,</span></div>
+              <div class="dl add"><span>8</span><span>+    pub raw: RawArchive, // R-007: as-is</span></div>
+              <div class="dl add"><span>9</span><span>+}</span></div>
+              <div class="dl add"><span>10</span><span>+</span></div>
+              <div class="dl add"><span>11</span><span>+pub fn export(key: &amp;VaultKey) -&gt; Result&lt;..&gt; {</span></div>
+              <div class="dl add"><span>12</span><span>+    let manifest = Manifest::scan()?;</span></div>
+            </div>
+            <button class="btn ghost" type="button" style="justify-content:flex-start;padding:0">+ Komentari baris untuk agent</button>
+          </div>
+          <div class="rv-body" id="rv-done" hidden>
+            <div class="check"><span class="box on">✓</span>Ekspor vault ke paket portable</div>
+            <div class="check" id="ck2"><span class="box"></span><span class="muted">Impor dengan verifikasi integritas</span></div>
+            <div class="check"><span class="box"></span><span class="muted">Rebuild skema dari arsip mentah</span></div>
+            <div class="check"><span class="box"></span><span class="muted">Tes round-trip lolos di CI</span></div>
+            <p class="meta" style="margin:0">Stop-gate aktif: agent tidak bisa menyatakan selesai sebelum semua tercentang.</p>
+            <div class="stack" style="gap:10px;border-top:1px solid var(--line);padding-top:12px">
+              <div class="h2" style="font-size:14px">Checkpoint</div>
+              <div style="display:flex;gap:12px"><span class="meta" style="width:40px;flex:none">14.12</span><span>Exporter selesai, menulis tes round-trip</span></div>
+              <div style="display:flex;gap:12px"><span class="meta" style="width:40px;flex:none">14.05</span><span>Membaca format arsip dan skema v9</span></div>
+              <div style="display:flex;gap:12px"><span class="meta" style="width:40px;flex:none">14.02</span><span>Task di-claim, sesi dimulai</span></div>
+            </div>
+          </div>
+          <div class="rv-body" id="rv-info" hidden>
+            <div class="kv"><span>Agent</span><span>Claude Code · Claude A</span></div>
+            <div class="kv"><span>Model</span><span>Opus 5.5 · High</span></div>
+            <div class="kv"><span>Runner</span><span>Di app</span></div>
+            <div class="kv"><span>Durasi</span><span>14 menit</span></div>
+            <div class="kv"><span>Token masuk</span><span>84,2 rb</span></div>
+            <div class="kv"><span>dari cache</span><span>61,0 rb</span></div>
+            <div class="kv"><span>Token keluar</span><span>6,1 rb</span></div>
+            <div class="kv"><span>Rules</span><span>Proyek v14 · task v2</span></div>
+            <div class="kv"><span>Kuota Claude A</span><span>Mingguan 58%</span></div>
+            <button class="btn ghost" type="button" aria-expanded="false" style="justify-content:flex-start;padding:0">Detail teknis ›</button>
+          </div>
+          <div class="rv-foot">
+            <button class="btn primary" type="button" disabled>Minta review</button>
+            <span class="meta" style="font-size:12px;text-align:center">Aktif setelah semua syarat selesai terpenuhi</span>
+            <button class="btn danger" type="button" id="stopBtn">Hentikan sesi</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- ============ DIALOG KERJAKAN ============ -->
+<div class="scrim" id="dispatch" role="presentation">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="d-title">
+    <header class="stack" style="gap:8px">
+      <span class="mono meta">MP-SEC-13</span>
+      <h2 id="d-title" style="margin:0;font-size:20px;font-weight:600">Kerjakan task ini</h2>
+      <p class="muted" style="margin:0">Pilih siapa yang mengerjakan dan bagaimana. Belum ada yang dijalankan sampai kamu menekan Mulai.</p>
+    </header>
+    <div class="body">
+      <fieldset>
+        <legend>Cara menjalankan</legend>
+        <div class="seg" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr))" id="runners">
+          <button type="button" aria-pressed="true" data-v="app">Di app</button>
+          <button type="button" aria-pressed="false" data-v="head">Latar belakang</button>
+          <button type="button" aria-pressed="false" data-v="copy">Salin prompt</button>
+          <button type="button" aria-pressed="false" data-v="orca">Orca</button>
+        </div>
+        <p class="meta" style="margin:0" id="runnerHelp"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Agent</legend>
+        <div class="stack" style="gap:8px" id="agents">
+          <button class="agent" type="button" aria-pressed="true" data-v="ca"><span><span style="display:block;font-weight:500">Claude Code · Claude A</span><span class="meta">Mingguan 58% · reset Jumat</span></span><span class="tag ok">Sesuai pace</span></button>
+          <button class="agent" type="button" aria-pressed="false" data-v="cb"><span><span style="display:block;font-weight:500">Claude Code · Claude B</span><span class="meta">Mingguan 91% · reset 3 hari lagi</span></span><span class="tag warn">Di atas pace</span></button>
+          <button class="agent" type="button" aria-pressed="false" data-v="cx"><span><span style="display:block;font-weight:500">Codex CLI</span><span class="meta">Terhubung</span></span><span class="tag ok">Sesuai pace</span></button>
+          <button class="agent" type="button" aria-pressed="false" data-v="ag"><span><span style="display:block;font-weight:500">Antigravity CLI</span><span class="meta">Kuota belum terbaca</span></span><span class="tag">Tidak diketahui</span></button>
+        </div>
+        <div class="banner warn" id="paceWarn" hidden>Claude B sudah 91% kuota mingguan, di atas pace. Tetap bisa dipakai.</div>
+      </fieldset>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px">
+        <fieldset><legend>Model</legend><div style="display:flex;gap:4px;flex-wrap:wrap" id="models"></div></fieldset>
+        <fieldset><legend>Effort</legend><div style="display:flex;gap:4px;flex-wrap:wrap" id="efforts">
+          <button class="chip" type="button" aria-pressed="false" data-v="low">Low</button>
+          <button class="chip" type="button" aria-pressed="false" data-v="medium">Medium</button>
+          <button class="chip" type="button" aria-pressed="true" data-v="high">High</button>
+          <button class="chip" type="button" aria-pressed="false" data-v="max">Max</button>
+        </div></fieldset>
+      </div>
+      <section class="card pad stack" style="gap:10px" aria-labelledby="ctx">
+        <div class="kv"><h3 id="ctx" style="margin:0;font-size:14px;font-weight:600">Konteks yang dikirim</h3><span class="meta" style="font-weight:400">2.170 dari 2.400 token</span></div>
+        <div class="bar"><i style="width:90%"></i></div>
+        <div class="kv" style="font-size:13px"><span style="color:var(--fg)">Rules proyek · 9 dari 23 clause yang relevan</span><span class="meta" style="font-weight:400">1.420</span></div>
+        <div class="kv" style="font-size:13px"><span style="color:var(--fg)">Rules task · T-01, T-02</span><span class="meta" style="font-weight:400">180</span></div>
+        <div class="kv" style="font-size:13px"><span style="color:var(--fg)">Brief task dan checklist</span><span class="meta" style="font-weight:400">410</span></div>
+        <div class="kv" style="font-size:13px"><span style="color:var(--fg)">Skills aktif · 2 (deskripsi saja)</span><span class="meta" style="font-weight:400">160</span></div>
+        <p class="meta" style="margin:0">14 clause lain tidak relevan untuk task ini; agent bisa memintanya kalau perlu.</p>
+      </section>
+    </div>
+    <footer>
+      <button class="btn" type="button" id="cancelDispatch" style="height:40px">Batal</button>
+      <button class="btn primary" type="button" id="startDispatch" style="height:40px">Mulai sesi</button>
+    </footer>
+  </div>
+</div>
+
+<script>
+(function () {
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  /* ---------- tema ---------- */
+  $('#themeBtn').addEventListener('click', function () {
+    var h = document.documentElement;
+    h.setAttribute('data-theme', h.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+
+  /* ---------- router ---------- */
+  var crumbs = {
+    home: 'Beranda',
+    project: '<a href="#home">Beranda</a> › <a href="#project">Proyek</a> › <b>Mind Place</b>',
+    rules: '<a href="#home">Beranda</a> › <a href="#project">Proyek</a> › <a href="#project">Mind Place</a> › <b>Rules</b>',
+    task: '<a href="#home">Beranda</a> › <a href="#project">Proyek</a> › <a href="#project">Mind Place</a> › <b>MP-SEC-13</b>',
+    session: '<a href="#home">Beranda</a> › <a href="#session">Sesi agent</a> › <b>MP-9F</b>'
+  };
+  var navOf = { home: 'home', project: 'project', rules: 'project', task: 'project', session: 'session' };
+  function route() {
+    var id = (location.hash || '#home').slice(1);
+    if (!crumbs[id]) id = 'home';
+    $('#dispatch').classList.remove('on');
+    $$('.screen').forEach(function (s) { s.classList.toggle('on', s.id === 's-' + id); });
+    $('#crumb').innerHTML = crumbs[id];
+    $$('.nav').forEach(function (n) {
+      if (n.getAttribute('data-nav') === navOf[id]) n.setAttribute('aria-current', 'page');
+      else n.removeAttribute('aria-current');
+    });
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+  route();
+
+  /* ---------- rule chain ---------- */
+  var V = [
+    { n: 14, date: '28 Nov', kind: 'amend', clause: 'R-014', title: 'Reviewer yang ditunjuk merge', before: 'Implement = review + merge oleh implementor.', after: 'Reviewer yang ditunjuk merge di SHA yang direview. Implementor tidak pernah merge.', reason: 'Memisahkan penulis dan penilai kode.', author: 'Claude Opus 5.5 (planner) · disetujui owner', evidence: 'PR #213 · Agent Operating Rules 28 Nov' },
+    { n: 13, date: '27 Nov', kind: 'amend', clause: 'R-021', title: 'Planner hanya kelas Opus', before: '', after: 'Plan dan work package hanya ditulis model kelas harga Opus; di bawah itu berstatus draft.', reason: 'Plan buruk mahal diperbaiki belakangan.', author: 'Owner', evidence: 'Halaman Projects 27 Nov' },
+    { n: 12, date: '26 Nov', kind: 'editorial', clause: 'R-019', title: 'Perbaiki tautan AGENTS.md', before: 'Tautan ke branch lama.', after: 'Tautan ke docs/reviewer-sonnet5-20261126.', reason: 'Tautan rusak. Bukan sinyal belajar.', author: 'Claude Sonnet 5.5', evidence: 'PR #213' },
+    { n: 11, date: '26 Nov', kind: 'amend', clause: 'R-019', title: 'Reviewer independen: Sonnet 5.5 High', before: 'Reviewer: Gemini 4 Hydrogen xhigh.', after: 'Reviewer independen: Claude Sonnet 5.5 effort High, review remote dan read-only.', reason: 'Kualitas temuan lebih konsisten.', author: 'Owner', evidence: 'Agent Operating Rules 26 Nov' },
+    { n: 10, date: '26 Nov', kind: 'amend', clause: 'R-019', title: 'Usulan: reviewer Haiku', before: 'Reviewer: Gemini 4 Hydrogen xhigh.', after: 'Reviewer: Haiku 5.5 untuk hemat kuota.', reason: 'Cabang ini tidak dipilih; versi #11 yang dipakai.', author: 'Claude Haiku 5.5 (distiller)', evidence: 'Ledger: 4 temuan terlewat', branch: true },
+    { n: 9, date: '25 Nov', kind: 'amend', clause: 'R-030', title: 'Kuota agent per sumber (saran)', before: '', after: 'Saran maksimal 15% kuota mingguan per hari per sumber; hanya peringatan.', reason: 'Kuota habis di tengah minggu.', author: 'Owner', evidence: 'Halaman Projects 25 Nov' },
+    { n: 8, date: '10 Nov', kind: 'amend', clause: 'R-001..006', title: 'Main plan diadopsi', before: '', after: 'Mind Place adalah otak dan data; kerja dijalankan agent.', reason: 'Satu plan untuk semua pekerjaan.', author: 'Owner', evidence: 'docs/MAIN-PLAN.md' },
+    { n: 7, date: '6 Nov', kind: 'amend', clause: 'R-011', title: 'Now tanpa batas jumlah', before: 'Now maksimal lima kartu.', after: 'Now berisi semua task eligible; Up Next = direct successor.', reason: 'Task Ready tersembunyi karena batas kartu.', author: 'Owner', evidence: 'Halaman Projects 6 Nov' }
+  ];
+  var sel = 14;
+  function esc(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function renderRules() {
+    $('#verList').innerHTML = V.map(function (v) {
+      var muted = v.kind === 'editorial' || v.branch;
+      return '<button type="button" class="ver' + (v.branch ? ' branch' : '') + '" aria-pressed="' + (v.n === sel) + '" data-n="' + v.n + '">' +
+        '<span class="rail' + (v.branch ? ' side' : '') + '" aria-hidden="true"><span class="dot' + (muted ? ' hollow' : '') + '"></span></span>' +
+        '<span style="min-width:0"><span style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="mono meta" style="font-size:12px">#' + v.n + '</span>' +
+        '<span style="font-weight:500;color:' + (muted ? 'var(--fg3)' : 'var(--fg)') + '">' + esc(v.title) + '</span></span>' +
+        '<span class="meta">' + v.date + ' · ' + v.kind + ' · ' + v.clause + '</span></span></button>';
+    }).join('');
+    var d = V.filter(function (v) { return v.n === sel; })[0];
+    $('#verDetail').innerHTML =
+      '<div class="kv"><h2 class="h2" id="h-ver">Versi #' + d.n + ' · ' + d.clause + '</h2><span class="tag">' + d.kind + '</span></div>' +
+      (d.before ? '<div class="diffline" style="background:var(--badbg);color:var(--bad)"><s>' + esc(d.before) + '</s></div>' : '') +
+      '<div class="diffline" style="background:var(--okbg);color:var(--ok)">' + esc(d.after) + '</div>' +
+      '<div class="stack" style="gap:8px;font-size:13px">' +
+      '<div style="display:flex;gap:12px"><span class="meta" style="width:96px;flex:none">Alasan</span><span>' + esc(d.reason) + '</span></div>' +
+      '<div style="display:flex;gap:12px"><span class="meta" style="width:96px;flex:none">Ditulis oleh</span><span>' + esc(d.author) + '</span></div>' +
+      '<div style="display:flex;gap:12px"><span class="meta" style="width:96px;flex:none">Bukti</span><span>' + esc(d.evidence) + '</span></div></div>';
+  }
+  $('#verList').addEventListener('click', function (e) {
+    var b = e.target.closest('.ver'); if (!b) return;
+    sel = Number(b.getAttribute('data-n')); renderRules();
+  });
+  $$('[data-view]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $$('[data-view]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      $('#verList').classList.toggle('graph', b.getAttribute('data-view') === 'graph');
+    });
+  });
+  renderRules();
+
+  /* ---------- dialog kerjakan ---------- */
+  var helps = {
+    app: 'Sesi tampil sebagai thread di Workstation. Kamu bisa membalas dan memberi izin langsung di sana.',
+    head: 'Jalan di latar belakang. Kamu dikabari saat selesai atau butuh izin.',
+    copy: 'Prompt disalin untuk dipakai di app desktop atau sesi remote.',
+    orca: 'Dibuka sebagai worktree baru di Orca.'
+  };
+  var ctas = { app: 'Mulai sesi', head: 'Mulai di latar belakang', copy: 'Salin prompt', orca: 'Buka di Orca' };
+  var modelSets = { claude: ['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'], other: ['Model default', 'Model cepat'] };
+  function pressOnly(group, btn) { $$('button', group).forEach(function (x) { x.setAttribute('aria-pressed', String(x === btn)); }); }
+  function renderModels(agent) {
+    var set = (agent === 'ca' || agent === 'cb') ? modelSets.claude : modelSets.other;
+    $('#models').innerHTML = set.map(function (m, i) { return '<button class="chip" type="button" aria-pressed="' + (i === 0) + '">' + m + '</button>'; }).join('');
+  }
+  $('#runners').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return; pressOnly($('#runners'), b);
+    var v = b.getAttribute('data-v'); $('#runnerHelp').textContent = helps[v]; $('#startDispatch').textContent = ctas[v];
+  });
+  $('#agents').addEventListener('click', function (e) {
+    var b = e.target.closest('.agent'); if (!b) return; pressOnly($('#agents'), b);
+    var v = b.getAttribute('data-v'); $('#paceWarn').hidden = v !== 'cb'; renderModels(v);
+  });
+  $('#models').addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) pressOnly($('#models'), b); });
+  $('#efforts').addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) pressOnly($('#efforts'), b); });
+  $('#runnerHelp').textContent = helps.app; renderModels('ca');
+  var lastFocus = null;
+  function openDlg() { lastFocus = document.activeElement; $('#dispatch').classList.add('on'); $('#runners button').focus(); }
+  function closeDlg() { $('#dispatch').classList.remove('on'); if (lastFocus) lastFocus.focus(); }
+  $('#openDispatch').addEventListener('click', openDlg);
+  $('#cancelDispatch').addEventListener('click', closeDlg);
+  $('#dispatch').addEventListener('click', function (e) { if (e.target === this) closeDlg(); });
+  $('#dispatch').addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDlg(); });
+  $('#startDispatch').addEventListener('click', function () { closeDlg(); location.hash = '#session'; });
+
+  /* ---------- sesi ---------- */
+  $$('[data-rv]').forEach(function (t) {
+    t.addEventListener('click', function () {
+      $$('[data-rv]').forEach(function (x) { x.setAttribute('aria-selected', String(x === t)); });
+      ['changes', 'done', 'info'].forEach(function (k) { $('#rv-' + k).hidden = k !== t.getAttribute('data-rv'); });
+    });
+  });
+  $$('.file').forEach(function (f) { f.addEventListener('click', function () { pressOnly(f.parentNode, f); }); });
+  $('#termBtn').addEventListener('click', function () {
+    var on = $('#drawer').classList.toggle('on'); this.setAttribute('aria-expanded', String(on));
+  });
+  $('#rvBtn').addEventListener('click', function () { $('#sess').classList.toggle('show-rv'); });
+  $$('.thread').forEach(function (t) {
+    t.addEventListener('click', function () { $$('.thread').forEach(function (x) { x.removeAttribute('aria-current'); }); t.setAttribute('aria-current', 'true'); });
+  });
+  var stepIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg>';
+  $('#permSlot').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-perm]'); if (!b) return;
+    var kind = b.getAttribute('data-perm');
+    var slot = $('#permSlot');
+    if (kind === 'deny') {
+      slot.innerHTML = '<div class="resolved">Kamu menolak <span class="mono">cargo test</span>.</div>' +
+        '<div class="a" style="margin-top:20px"><p>Oke, aku tidak menjalankan tes. Mau aku lanjut ke importer dulu, atau ada cara lain yang kamu mau untuk memverifikasi exporter?</p></div>';
+    } else {
+      slot.innerHTML = '<div class="resolved">' + (kind === 'once' ? 'Diizinkan sekali' : 'Diizinkan untuk sesi ini') + ' · <span class="mono">cargo test</span></div>' +
+        '<div class="a" style="margin-top:20px"><details class="work" open><summary>' + stepIcon + 'Bekerja 1 menit · 1 langkah</summary><div class="steps">' +
+        '<div class="step">' + stepIcon + '<span>Menjalankan <span class="mono">cargo test -p mind-place-state portable</span></span></div>' +
+        '<div class="step out">test result: ok. 12 passed; 0 failed</div></div></details>' +
+        '<p>Semua 12 tes round-trip lulus. Lanjut ke importer dengan verifikasi integritas.</p></div>';
+      $('#drawer').insertAdjacentHTML('beforeend', '<div>  ⎿ test result: ok. 12 passed; 0 failed</div>');
+    }
+    $('#sessTag').className = 'tag'; $('#sessTag').textContent = 'Bekerja';
+    $('#curDot').className = 'sd run'; $('#curState').textContent = 'Bekerja · Claude A';
+    $('#scroll').scrollTop = $('#scroll').scrollHeight;
+  });
+  $('#stopBtn').addEventListener('click', function () {
+    var b = this;
+    if (b.getAttribute('data-confirm')) { b.textContent = 'Sesi dihentikan'; b.disabled = true; $('#sessTag').textContent = 'Dihentikan'; $('#curDot').className = 'sd'; return; }
+    b.setAttribute('data-confirm', '1'); b.textContent = 'Yakin? Klik lagi untuk menghentikan';
+  });
+})();
+</script>
+</body>
+</html>

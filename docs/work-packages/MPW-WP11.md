@@ -6,7 +6,7 @@ Kembali ke [daftar work package](README.md).
 | --- | --- |
 | Status awal | Blocked |
 | Prasyarat | [MPW-WP03](MPW-WP03.md) (#3) |
-| Membuka | [MPW-WP12](MPW-WP12.md) (#12) |
+| Membuka | [MPW-WP21](MPW-WP21.md) (#31) |
 | Resource lock | `mpw-ui` |
 | Environment | Cloud |
 | Jalur tim | Jalur C · UI, notifikasi, mobile |

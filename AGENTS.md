@@ -7,7 +7,7 @@ Canonical governance inherits from the Notion **Projects** page and **Mind Place
 - **Role split:** Mind Place (`KaisAbiyyi/mind-place`) remains the brain and curated memory store without agent orchestration. All execution, dispatch, runners, hooks, ledger, and agentic loops belong in MPW (`docs/design/alignment-contract.md`).
 - **Daemon-first + Ports & Adapters (`ADR-001`):** `crates/mpw-core` defines the six canonical ports (`Store`, `MemoryPort`, `ArchivePort`, `Notifier`, `Runner`, `LlmClient`). `crates/mpw-daemon` owns active agent sessions and hooks; `ui/` (`mount(el, client)`), `app/` (thin Tauri 2 shell), `crates/mpw-cli` (`mpw`), and future mobile clients talk to the daemon.
 - **Format (`ADR-002`):** MPW writes an append-only CNF-dialect JSONL op log per session (`.mindplace/log/<session-ulid>.jsonl`) pinned to Mind Place CNF v1 (`CURATED-NODE-FORMAT.md` / `MP-R1-WP03`), plus local `kind: rule` extension pending CNF v1.1 upstream proposal (`MPW-WP19`). Generated Markdown in `.mindplace/views/*.md` is a read-only view, never authority.
-- **Visual language:** UI work follows *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS*.
+- **Visual language (owner decision 2026-12-02):** `ui/` is content mounted inside the Mind Place UI2 shell (no own sidebar or top bar). Layout follows the owner's guide `docs/ui/workstation-mockup/` (see its `MANIFEST.md`); visual style comes from Mind Place UI2 (`src/ui2/ui-kit/` tokens and primitives, `docs/ui/UI-PRINCIPLES.md` in `KaisAbiyyi/mind-place`). This replaces the earlier *Monochrome Knowledge OS* reference for MPW (`MPW-WP21`).
 
 ## 2. Model Roles (Owner Decision, 2026-11-27)
 
