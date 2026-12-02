@@ -15,6 +15,8 @@ const LOG_DIR: &str = ".mindplace/log";
 
 /// A project opened for one command.
 pub struct Session {
+    /// The main checkout the claims and specs belong to.
+    pub root: PathBuf,
     pub index: SqliteStore,
     pub claims: ClaimStore,
     /// The `--project` value, repeated in suggested commands.
@@ -40,6 +42,7 @@ impl Session {
         index.rebuild(&root)?;
         let claims = ClaimStore::open_project(&root)?;
         Ok(Self {
+            root,
             index,
             claims,
             project_flag,
