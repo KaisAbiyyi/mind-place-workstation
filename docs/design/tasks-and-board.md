@@ -90,6 +90,8 @@ Lalu buka `http://127.0.0.1:7474/`. Halaman dan API satu origin, jadi tanpa CORS
 
 **Batas keamanan server.** Hanya loopback; hanya `GET`; header `Host` harus nama loopback dengan port ini (melawan DNS rebinding); permintaan dengan `Origin` selain origin sendiri atau yang diizinkan ditolak; kepala request, ukuran file, jumlah koneksi dan waktu dibatasi; file statis dari satu folder, dengan ekstensi dikenal saja, tanpa path aneh dan tanpa symlink; dispatch id tidak pernah dikirim.
 
+**Catatan.** Tiap `GET` menyapu lease yang sudah habis (`expire_leases`), jadi satu permintaan baca punya efek tulis kecil: hanya menerapkan kedaluwarsa yang sudah jatuh tempo. Itu tugas daemon (WP08 akan memindahkannya ke timer), tetapi artinya "baca saja" di sini tidak mutlak.
+
 **Endpoint.** `/health`, `/v1/home`, `/v1/projects/<id>`, `/v1/projects/<id>/lanes/<now|up_next|last_done>?offset=&limit=`.
 
 **Halaman utama.**
@@ -104,7 +106,7 @@ Lalu buka `http://127.0.0.1:7474/`. Halaman dan API satu origin, jadi tanpa CORS
 
 **Rendering.** Teks dari log selalu masuk lewat `textContent`/`append(string)`, tidak pernah markup. Warna tidak pernah menjadi satu-satunya penanda; status dikatakan dengan kata, berat huruf, bingkai dan isi.
 
-**Token visual.** `ui/src/mpw.css` memuat semua token (warna, tipe, spasi, bentuk) sebagai variabel CSS di bawah `.mpw-app`, terang dan gelap. Nilainya dirancang di sini karena halaman *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS* belum terjangkau; token perlu dicocokkan dengan halaman itu.
+**Token visual.** `ui/src/mpw.css` memuat semua token (warna, tipe, spasi, bentuk) sebagai variabel CSS di bawah `.mpw-app`, terang dan gelap. Sumber: *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS*. Nilai yang diambil dari yang dikutip review PR #29 dari halaman itu, dan ditandai `[GT]` di CSS: latar app dan surface (`#F4F4F5` dan `#FFFFFF` terang; `#09090B` dan `#121215` gelap), teks utama (`#09090B` dan `#FAFAFA`), skala radius 5/7/10/14 px, font Inter dan JetBrains Mono (tidak dibundel; jatuh ke font sistem), dan breakpoint 1120 px dan 780 px. Token lain, yang ditandai `[own]`, masih rancangan UI ini: warna border, teks redup, hover dan fokus, skala spasi. Tidak ada shadow. File HTML prototipe pada halaman itu belum terbaca dari sesi ini, jadi token `[own]` belum diverifikasi terhadap sumbernya.
 
 **Belum ada.** Pemasangan di shell Tauri (`app/shell`), aksi tulis (WP12), dan pembaruan real-time selain polling.
 

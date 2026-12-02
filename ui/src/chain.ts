@@ -193,7 +193,7 @@ function chainGraph(env: Env, chain: readonly ChainEntry[]): DomNode {
       "g",
       { class: classes.join(" "), attrs: { "data-rule": entry.key, transform: `translate(${x(column)} ${y(row)})` } },
       svg("title", {}, `${entryLabel(entry)} ${entry.title}. ${note}`),
-      svg("rect", { attrs: { width: NODE_W, height: NODE_H, rx: 6 } }),
+      svg("rect", { attrs: { width: NODE_W, height: NODE_H, rx: 7 } }),
       svg("text", { class: "mpw-node__label", attrs: { x: 10, y: 20 } }, clipText(`${entryLabel(entry)}  ${entry.title}`, 24)),
       svg("text", { class: "mpw-node__note", attrs: { x: 10, y: 38 } }, clipText(note, 28)),
     );
