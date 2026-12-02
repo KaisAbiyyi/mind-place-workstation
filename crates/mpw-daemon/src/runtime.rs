@@ -319,7 +319,16 @@ impl Runtime {
             return Err(MpwError::StaleDispatch("session has failed".into()));
         }
         if session.state == State::Done {
-            return Ok(json!({"status": session.state}));
+            if session.last_event == "runner_exit"
+                && matches!(
+                    request.event,
+                    HookEvent::ClaudeStop | HookEvent::CodexComplete
+                )
+            {
+                session.last_event = request.event.label().into();
+                self.save_session(&mut sessions, token, session)?;
+            }
+            return Ok(json!({"status": State::Done}));
         }
         let result = match request.event {
             HookEvent::ClaudeStart | HookEvent::ClaudeWaiting => {

@@ -112,6 +112,17 @@ pub(crate) fn spawn(kind: RunnerKind, executable: &Path, launch: &Launch<'_>) ->
             ]);
         }
         RunnerKind::Codex => {
+            // An exec runner uses its own sandbox. Desktop host-routing variables
+            // describe the parent chat and cannot be reused from a task worktree.
+            for key in [
+                "CODEX_APP_RUNTIME_CLI_PATH",
+                "CODEX_WINDOWS_REGISTERED_CORE",
+                "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY",
+                "CODEX_PERMISSION_PROFILE",
+                "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+            ] {
+                command.env_remove(key);
+            }
             let notify = json!([
                 launch.cli,
                 "daemon",

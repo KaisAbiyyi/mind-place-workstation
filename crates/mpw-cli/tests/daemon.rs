@@ -271,22 +271,32 @@ if [ "$1" = '-p' ]; then
     [ "$code" -eq 2 ]
 else
     [ "$1" = 'exec' ] && [ "$2" = '--json' ]
+    [ -z "${CODEX_WINDOWS_REGISTERED_CORE:-}" ]
 fi
 printf 'hello from mpw\n' > greeting.txt
 mpw task done demo/task/greeting --dispatch "$MPW_DISPATCH" --summary 'controlled test output'
 if [ "$1" = '-p' ]; then
     printf '%s' '{"hook_event_name":"Stop"}' | mpw daemon hook claude
-else
+elif [ "$(basename "$0")" != delayed ]; then
     mpw daemon hook codex '{"type":"agent-turn-complete"}'
 fi
 "#).unwrap();
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
-    for (runner, env, event) in [
-        ("claude", "MPW_CLAUDE", "claude:Stop"),
-        ("codex", "MPW_CODEX", "codex:agent-turn-complete"),
+    let delayed = tools.path().join("delayed");
+    fs::copy(&provider, &delayed).unwrap();
+    for (runner, env, event, executable) in [
+        ("claude", "MPW_CLAUDE", "claude:Stop", &provider),
+        ("codex", "MPW_CODEX", "codex:agent-turn-complete", &provider),
+        ("codex", "MPW_CODEX", "runner_exit", &delayed),
     ] {
         let project = Project::new();
-        let _server = Server::start(&project, &[(env, &provider)]);
+        let _server = Server::start(
+            &project,
+            &[
+                (env, executable),
+                ("CODEX_WINDOWS_REGISTERED_CORE", Path::new("parent-only")),
+            ],
+        );
         let session = project.dispatch(runner);
         assert!(session["prompt"].is_null());
         let status = wait_for(|| {
@@ -295,5 +305,22 @@ fi
         });
         assert_eq!(status["status"], "done", "{status:?}");
         assert_eq!(status["last_event"], event);
+        if event == "runner_exit" {
+            let dispatch = session["dispatch"].as_str().unwrap();
+            let hook = run(
+                project.root(),
+                &[
+                    "daemon",
+                    "hook",
+                    "codex",
+                    "--dispatch",
+                    dispatch,
+                    r#"{"type":"agent-turn-complete"}"#,
+                ],
+            );
+            assert!(hook.status.success(), "{hook:?}");
+            let status = decode(run(project.root(), &["daemon", "status"]));
+            assert_eq!(status[0]["last_event"], "codex:agent-turn-complete");
+        }
     }
 }
