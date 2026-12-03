@@ -14,7 +14,7 @@ Canonical governance inherits from the Notion **Projects** page and **Mind Place
 | Role | Allowed Models | Notes |
 | --- | --- | --- |
 | **Planner / Architect** (plans, WPs, ADRs, DAG/priority changes) | Opus-price-tier only (Claude Opus 5.5+, Gemini 4 Neon, ChatGPT Astra) | Plans/ADRs written by lower tiers carry **draft** status until adopted by a planner-class model. |
-| **Independent Reviewer** (read-only toward code) | Sonnet-price-tier equivalent to Claude Sonnet 5.5 (effort High) | Replaces Gemini 4 Hydrogen (xhigh) per 2026-11-26 owner decision. |
+| **Independent Reviewer** (read-only toward code) | Capability-based: equal to or above Claude Sonnet 5.5 (effort High); any model, vendor, version or surface. Names are examples, not an allow-list. Below the Sonnet class (Haiku, Flash, mini, lite) is not allowed. | Per 2026-12-04 owner decision (Notion "Projects", section "ATURAN REVIEWER — BERBASIS KAPABILITAS"). A review counts only with a full receipt: exact model identity, exact head SHA, checklist results, P0/P1/P2 findings, no commits by the reviewer in the PR. History: replaced Gemini 4 Hydrogen (xhigh) on 2026-11-26. |
 | **Implementor** | Any model assigned by the owner; human contributors use `Human — <name>` | One WP = one session, one branch, one PR, tests included. |
 | **Cheap Workers** (bulk read, distillation, scan) | Haiku-class / Gemini Flash-class | — |
 
