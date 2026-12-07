@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 getrandom = "0.4"
 mpw-core = { path = "../mpw-core" }
+portable-pty = "0.9.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
