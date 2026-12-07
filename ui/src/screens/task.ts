@@ -2,7 +2,7 @@ import type { DomNode } from "../dom.ts";
 import { codeOf, formatDuration, statusLabel } from "../format.ts";
 import { button, card, emptyState, tag, technicalDetails } from "../kit/primitives.ts";
 import type { TaskDetail, TaskRef, TaskStatus } from "../types.ts";
-import { fid, statusTag, type Env, warningTags } from "./common.ts";
+import { fid, type Env, warningTags } from "./common.ts";
 
 const FLOW: readonly TaskStatus[] = ["ready", "claimed", "in_progress", "review", "done"];
 
@@ -184,7 +184,7 @@ export function renderTask(env: Env, detail: TaskDetail): DomNode[] {
     "div",
     { class: "mpw-stack mpw-main-col" },
     header,
-    h("div", { class: "mpw-row-tags" }, stepList, detail.status === null ? null : statusTag(env, detail.status), ...warnings),
+    h("div", { class: "mpw-row-tags" }, stepList, ...warnings),
     detail.last_note === null
       ? null
       : h("p", { class: "mpw-meta", attrs: { "data-note": "true" } }, `${i18n.t("detail.note")}: ${detail.last_note}`),

@@ -388,6 +388,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
           return h(
             "li",
             { class: "ui2-breadcrumb-item" },
+            index === 0 ? null : h("span", { class: "mpw-crumb-sep", attrs: { "aria-hidden": "true" } }, "›"),
             to === null
               ? h("span", { class: "ui2-breadcrumb-current", attrs: { "aria-current": "page" } }, item.label)
               : h(

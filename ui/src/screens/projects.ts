@@ -1,5 +1,5 @@
 import type { DomNode } from "../dom.ts";
-import { chainSummary } from "./rules.ts";
+import { chainSummary, labelOf } from "./rules.ts";
 import { codeOf } from "../format.ts";
 import { button, emptyState, tag } from "../kit/primitives.ts";
 import type { LaneName, LanePage, ProjectView, TaskItem } from "../types.ts";
@@ -98,7 +98,7 @@ export function projectIntro(env: Env, project: ProjectView): DomNode[] {
       : h(
           "p",
           { class: "ui2-banner ui2-banner-warn", attrs: { role: "status" } },
-          i18n.t("project.forks", { keys: project.ruleset.forks.join(", ") }),
+          i18n.t("project.forks", { keys: [...new Set(project.ruleset.forks.map((key) => labelOf(project.chain, key)))].join(", ") }),
         ),
     project.ignored.length === 0
       ? null
@@ -127,7 +127,7 @@ export function renderBoard(
     h(
       "button",
       {
-        class: "ui2-card mpw-rules-card",
+        class: "mpw-rules-card",
         attrs: { type: "button", "data-open": "rules", ...fid("rules-card") },
         on: { click: () => env.nav.openRules(project.id, "rules-card") },
       },

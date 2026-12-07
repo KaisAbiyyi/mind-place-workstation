@@ -94,6 +94,11 @@
   color: var(--fg-2);
 }
 
+.mpw-crumb-sep {
+  margin-right: var(--s2);
+  color: var(--fg-3);
+}
+
 .mpw-crumb {
   background: transparent;
   border: var(--s0);
@@ -235,6 +240,10 @@
 }
 
 .mpw-rules-card {
+  padding: var(--s4);
+  background: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r);
   display: flex;
   align-items: center;
   justify-content: space-between;

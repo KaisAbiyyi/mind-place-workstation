@@ -167,7 +167,7 @@ test("opening a project shows its name, two sub-tabs and three lanes, and focus 
   assert.match(root.text(), /Rules proyek · 2 berlaku/);
   assert.match(root.text(), /Terakhir: R-001 Check your work, and say how\./);
   const crumbs = root.byClass("ui2-breadcrumb")[0];
-  assert.match(crumbs?.text() ?? "", /ProyekDemo project/);
+  assert.match(crumbs?.text() ?? "", /Proyek›Demo project/);
 });
 
 test("going back through the breadcrumb returns focus to the row that opened the project", async () => {
@@ -260,7 +260,7 @@ test("a task shows its steps, what has to be done, its rules and an Info panel",
   const info = root.byTag("aside")[0];
   assert.ok(info);
   assert.match(info.text(), /Kepentingan2 · diatur planner/);
-  assert.match(info.text(), /Di In Progress sejak10 jam/);
+  assert.match(info.text(), /Lama di In Progress10 jam/);
   assert.match(info.text(), /LingkunganCloud/);
   assert.match(info.text(), /mpw-ui/);
   assert.match(info.text(), /OLD.*Done/);
@@ -345,7 +345,7 @@ test("the Rules tab lists versions newest first and what each role reads against
   assert.deepEqual(order, ["demo/rule/a2", "demo/rule/b1", "demo/rule/a1"]);
   assert.equal(row(root, "data-rule", "demo/rule/a2").attributes["data-effective"], "true");
   assert.match(root.text(), /Diubah/);
-  assert.match(root.text(), /Menggantikan A1/);
+  assert.match(root.text(), /Menggantikan R-001/);
 
   assert.match(root.text(), /Yang dibaca agent sekarang/);
   const implementor = row(root, "data-role", "implementor");

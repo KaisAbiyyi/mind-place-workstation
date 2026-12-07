@@ -18,6 +18,12 @@ export function entryLabel(entry: ChainEntry): string {
   return entry.clause ?? codeOf(entry.key);
 }
 
+/** The clause people know a rule version by, from its key, using the chain it is in. */
+export function labelOf(chain: readonly ChainEntry[], key: string): string {
+  const entry = chain.find((item) => item.key === key);
+  return entry === undefined ? codeOf(key) : entryLabel(entry);
+}
+
 /** The newest rule in effect: what the project page says changed last. */
 export function chainSummary(chain: readonly ChainEntry[]): { label: string; title: string } | null {
   const entry = chain.find((item) => item.effective);
@@ -45,7 +51,7 @@ function chainList(env: Env, chain: readonly ChainEntry[], selected: string | nu
         i18n.t("rules.version", { rev: entry.rev }),
         entry.supersedes.length === 0
           ? null
-          : i18n.t("rules.replaces", { keys: entry.supersedes.map(codeOf).join(", ") }),
+          : i18n.t("rules.replaces", { keys: [...new Set(entry.supersedes.map((key) => labelOf(chain, key)))].join(", ") }),
       ]
         .filter((part): part is string => part !== null)
         .join(" · "),
