@@ -17,7 +17,7 @@ Satu WP = satu sesi implementasi, satu branch, satu PR, tes termasuk. Claim di b
 | [MPW-WP09](MPW-WP09.md) | Interactive PTY sessions, persistence, resume and Orca adapter | WP08 | Blocked | B | #9 |
 | [MPW-WP10](MPW-WP10.md) | Ledger and pace warnings | WP08 | Blocked | B | #10 |
 | [MPW-WP11](MPW-WP11.md) | UI v1 read: home, project page, rule chain and lanes | WP03 | Blocked | C | #11 |
-| [MPW-WP12](MPW-WP12.md) | UI v1 actions: task card, CTA dialog, terminal panel, template editor | WP08, WP11 | Blocked | C | #12 |
+| [MPW-WP12](MPW-WP12.md) | UI v1 actions: task card, CTA dialog, terminal panel, template editor | WP08, WP21 | Blocked | C | #12 |
 | [MPW-WP13](MPW-WP13.md) | Agentic loop: planner, reviewer, distiller and LlmClient | WP07, WP08 | Blocked | Owner | #13 |
 | [MPW-WP14](MPW-WP14.md) | Lesson utility, eviction and contradiction lint | WP10, WP13 | Blocked | A | #14 |
 | [MPW-WP15](MPW-WP15.md) | Skills manager | WP07 | Blocked | — | #15 |
@@ -26,6 +26,7 @@ Satu WP = satu sesi implementasi, satu branch, satu PR, tes termasuk. Claim di b
 | [MPW-WP18](MPW-WP18.md) | Notion importer | WP03 | Blocked | — | #18 |
 | [MPW-WP19](MPW-WP19.md) | Mind Place integration | WP14, MP-R1-WP04 (repo Mind Place), MP-R1-WP05 (repo Mind Place) | Backlog | Owner | #19 |
 | [MPW-WP20](MPW-WP20.md) | Mobile companion | WP16, WP19, MP-R1-WP08 (repo Mind Place) | Backlog | — | #20 |
+| [MPW-WP21](MPW-WP21.md) | UI v2 read: Workstation content for the Mind Place shell (mockup layout, UI2 style) | WP11 | Ready | C | #31 |
 
 ## Graf dependensi
 
@@ -51,6 +52,7 @@ flowchart TD
   WP18["WP18 · Notion importer"]
   WP19["WP19 · Mind Place integration"]
   WP20["WP20 · Mobile companion"]
+  WP21["WP21 · UI v2 read: Workstation content for the Mind Place shell"]
   MPR1["MP-R1-WP04, MP-R1-WP05<br/>(repo Mind Place)"]
   MPR8["MP-R1-WP08<br/>(repo Mind Place)"]
   WP01 --> WP02
@@ -66,7 +68,8 @@ flowchart TD
   WP08 --> WP10
   WP03 --> WP11
   WP08 --> WP12
-  WP11 --> WP12
+  WP11 --> WP21
+  WP21 --> WP12
   WP07 --> WP13
   WP08 --> WP13
   WP10 --> WP14
