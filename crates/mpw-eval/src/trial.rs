@@ -1,0 +1,536 @@
+//! One trial: one task, one condition, one replicate. Also the oracle check that proves a task
+//! is usable at all.
+
+use crate::config::{Condition, Experiment};
+use crate::proc::{self, expand, git, placeholders, Env, Exit, Job, Vars};
+use crate::taskset::{Split, Task, TaskSet, Validation};
+use crate::worktree::Worktree;
+use mpw_core::ledger::{self, Usage};
+use mpw_core::{MpwError, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const RESULT_SCHEMA: u32 = 1;
+
+/// The instruction every condition receives. Only the context files that the condition places
+/// in the worktree differ between conditions.
+const INSTRUCTION: &str = "\
+You are working in a checkout of a repository, at the state just before the change below was
+made. Implement the change in the working tree. Do not commit. Tests that you cannot see will
+decide whether the change is correct, so follow the conventions already in the repository.
+
+# Assignment
+";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// The owner's tests passed.
+    Passed,
+    /// The agent finished and the owner's tests failed.
+    Failed,
+    /// The agent hit the time limit; the tests still ran on whatever it left.
+    AgentTimeout,
+    /// The harness could not run the trial. It says nothing about the agent and is retried.
+    SetupError,
+}
+
+impl Status {
+    pub const fn counts(self) -> bool {
+        !matches!(self, Self::SetupError)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OracleRun {
+    pub argv: Vec<String>,
+    pub exit: Option<i32>,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+}
+
+impl OracleRun {
+    pub fn passed(&self) -> bool {
+        self.exit == Some(0) && !self.timed_out
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TrialResult {
+    pub schema: u32,
+    pub trial: String,
+    pub task: String,
+    pub condition: String,
+    pub replicate: u32,
+    pub split: Split,
+    pub order: usize,
+    pub status: Status,
+    pub passed: bool,
+    pub model: String,
+    pub effort: String,
+    pub prompt_sha256: String,
+    /// Hash of the files the condition added to or changed in the worktree before the agent
+    /// started.
+    pub context_sha256: String,
+    pub agent_exit: Option<i32>,
+    pub duration_ms: u64,
+    pub usage: Option<Usage>,
+    /// Input, cache read, cache write and output tokens added together.
+    pub total_tokens: Option<u64>,
+    pub oracle: Vec<OracleRun>,
+    pub change: String,
+    pub note: Option<String>,
+    pub finished_at: i64,
+}
+
+impl TrialResult {
+    pub fn key(&self) -> TrialKey {
+        TrialKey {
+            task: self.task.clone(),
+            condition: self.condition.clone(),
+            replicate: self.replicate,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct TrialKey {
+    pub task: String,
+    pub condition: String,
+    pub replicate: u32,
+}
+
+impl TrialKey {
+    pub fn id(&self) -> String {
+        format!("{}.{}.r{}", self.task, self.condition, self.replicate)
+    }
+}
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn total_tokens(usage: &Usage) -> Option<u64> {
+    usage.tokens.map(|tokens| {
+        tokens
+            .input_tokens
+            .saturating_add(tokens.cached_tokens)
+            .saturating_add(tokens.cache_creation_tokens)
+            .saturating_add(tokens.output_tokens)
+    })
+}
+
+/// Names that must not leak into a nested agent session.
+fn scrub_names() -> Vec<String> {
+    let credentials = [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE",
+        "CLAUDE_CODE_OAUTH_TOKEN_FD",
+        "CLAUDE_CODE_API_KEY",
+        "CLAUDE_CODE_API_KEY_FD",
+        "CLAUDE_CODE_AUTH_TOKEN",
+        "CLAUDE_CODE_CONFIG_DIR",
+    ];
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|name| {
+            name == "CLAUDECODE"
+                || (name.starts_with("CLAUDE_CODE_") && !credentials.contains(&name.as_str()))
+        })
+        .collect();
+    names.extend(["CODEX_APP_TOOLS_PIPE_PATH", "GITHUB_TOKEN", "GH_TOKEN"].map(str::to_owned));
+    names
+}
+
+pub fn environment(experiment: &Experiment) -> Env {
+    let mut env = experiment.env();
+    env.remove.extend(scrub_names());
+    env
+}
+
+/// Everything a trial needs that does not change from trial to trial.
+pub struct Context<'a> {
+    pub experiment: &'a Experiment,
+    /// Data directory: `raw/` is written below it.
+    pub data: &'a Path,
+    /// Where the throwaway worktrees go.
+    pub work: &'a Path,
+    /// Path of the `mpw` binary, for `{mpw}`.
+    pub mpw: String,
+}
+
+impl Context<'_> {
+    fn base_vars(&self, task: &Task, condition: &str) -> Vars {
+        let mut vars: Vars = Vars::new();
+        vars.insert("task_id", task.id.clone());
+        vars.insert("mpw", self.mpw.clone());
+        vars.insert("model", self.experiment.model.clone());
+        vars.insert("effort", self.experiment.effort.clone());
+        vars.insert("condition", condition.to_owned());
+        if let Some(project) = &self.experiment.mpw_project {
+            vars.insert("project", project.to_string_lossy().into_owned());
+        }
+        if let Some(key) = task.mpw_task.as_ref().or(self.experiment.mpw_task.as_ref()) {
+            vars.insert("mpw_task", key.clone());
+        }
+        vars
+    }
+
+    fn timeout(&self, seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    pub fn raw_dir(&self, key: &TrialKey) -> PathBuf {
+        self.data.join("raw").join(key.id())
+    }
+
+    fn work_dir(&self, key: &TrialKey) -> PathBuf {
+        self.work.join(key.id())
+    }
+}
+
+/// Why a condition cannot run for this task, or `None` when it can. A blocked trial is not
+/// recorded: it is not a result, it is a gap the report lists.
+pub fn blocked_reason(
+    context: &Context,
+    task: &Task,
+    name: &str,
+    condition: &Condition,
+) -> Option<String> {
+    if let Some(requires) = &condition.requires {
+        return Some(format!("waiting for {requires}"));
+    }
+    let mut vars = context.base_vars(task, name);
+    for key in ["worktree", "task_file", "prompt_file", "result_dir"] {
+        vars.insert(key, String::new());
+    }
+    let commands = condition
+        .prepare
+        .iter()
+        .chain(&condition.reset)
+        .chain(&condition.learn);
+    for command in commands {
+        for needed in placeholders(command) {
+            if !vars.contains_key(needed.as_str()) {
+                return Some(format!("needs '{needed}' in the experiment file"));
+            }
+        }
+    }
+    None
+}
+
+/// Runs the hooks of a learning condition. They act on the MPW project, not on a worktree.
+pub fn run_hooks(
+    context: &Context,
+    task: &Task,
+    name: &str,
+    hooks: &[Vec<String>],
+    label: &str,
+) -> Result<()> {
+    let mut vars = context.base_vars(task, name);
+    let result_dir = context.data.join("raw").join(format!("hooks-{name}"));
+    vars.insert("result_dir", result_dir.to_string_lossy().into_owned());
+    let cwd = context
+        .experiment
+        .mpw_project
+        .clone()
+        .unwrap_or_else(|| context.experiment.repo.clone());
+    let env = environment(context.experiment);
+    for (index, template) in hooks.iter().enumerate() {
+        let argv = expand(template, &vars)?;
+        let log = result_dir.join(format!("{label}-{}-{index}", task.id));
+        let outcome = proc::run(&Job {
+            argv: &argv,
+            cwd: &cwd,
+            env: &env,
+            limit: context.timeout(context.experiment.agent_timeout_secs),
+            log: &log,
+            stdin: None,
+        })?;
+        if !outcome.exit.success() {
+            return Err(MpwError::Unavailable(format!(
+                "{label} hook for condition {name} exited with {:?}: {}",
+                outcome.exit,
+                argv.join(" ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Runs every oracle command of `task` in `dir`. All must succeed.
+pub fn run_oracle(
+    experiment: &Experiment,
+    task: &Task,
+    dir: &Path,
+    log_dir: &Path,
+    label: &str,
+) -> Result<Vec<OracleRun>> {
+    let env = environment(experiment);
+    let mut runs = Vec::new();
+    for (index, argv) in task.oracle.iter().enumerate() {
+        let outcome = proc::run(&Job {
+            argv,
+            cwd: dir,
+            env: &env,
+            limit: Duration::from_secs(experiment.oracle_timeout_secs),
+            log: &log_dir.join(format!("{label}-{index}")),
+            stdin: None,
+        })?;
+        runs.push(OracleRun {
+            argv: argv.clone(),
+            exit: outcome.exit.code(),
+            timed_out: outcome.exit == Exit::TimedOut,
+            duration_ms: outcome.elapsed.as_millis() as u64,
+        });
+    }
+    Ok(runs)
+}
+
+fn all_passed(runs: &[OracleRun]) -> bool {
+    !runs.is_empty() && runs.iter().all(OracleRun::passed)
+}
+
+/// Hash of the files that differ from the checked-out commit.
+fn fingerprint(dir: &Path) -> Result<String> {
+    let listing = git(
+        dir,
+        &[
+            "ls-files",
+            "--modified",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let paths: BTreeSet<&str> = listing
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .collect();
+    let mut hasher = Sha256::new();
+    for path in paths {
+        hasher.update(path.as_bytes());
+        hasher.update([0]);
+        if let Ok(bytes) = std::fs::read(dir.join(path)) {
+            hasher.update(Sha256::digest(&bytes));
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| MpwError::Unavailable(format!("create {}: {err}", parent.display())))?;
+    }
+    std::fs::write(path, text)
+        .map_err(|err| MpwError::Unavailable(format!("write {}: {err}", path.display())))
+}
+
+pub fn prompt_for(task: &Task) -> String {
+    format!("{INSTRUCTION}\n{}\n", task.statement.trim())
+}
+
+/// Runs one trial end to end. Failures of the harness itself become a `SetupError` result
+/// instead of an error, so one broken trial does not stop the run.
+pub fn run_trial(
+    context: &Context,
+    task: &Task,
+    name: &str,
+    condition: &Condition,
+    replicate: u32,
+) -> TrialResult {
+    let key = TrialKey {
+        task: task.id.clone(),
+        condition: name.to_owned(),
+        replicate,
+    };
+    let prompt = prompt_for(task);
+    let mut result = TrialResult {
+        schema: RESULT_SCHEMA,
+        trial: key.id(),
+        task: task.id.clone(),
+        condition: name.to_owned(),
+        replicate,
+        split: task.split,
+        order: task.order,
+        status: Status::SetupError,
+        passed: false,
+        model: context.experiment.model.clone(),
+        effort: context.experiment.effort.clone(),
+        prompt_sha256: sha_hex(prompt.as_bytes()),
+        context_sha256: String::new(),
+        agent_exit: None,
+        duration_ms: 0,
+        usage: None,
+        total_tokens: None,
+        oracle: Vec::new(),
+        change: String::new(),
+        note: None,
+        finished_at: 0,
+    };
+    if let Err(err) = trial_body(context, task, name, condition, &key, &prompt, &mut result) {
+        result.status = Status::SetupError;
+        result.passed = false;
+        result.note = Some(err.to_string());
+    }
+    result.finished_at = now_secs();
+    result
+}
+
+fn trial_body(
+    context: &Context,
+    task: &Task,
+    name: &str,
+    condition: &Condition,
+    key: &TrialKey,
+    prompt: &str,
+    result: &mut TrialResult,
+) -> Result<()> {
+    let experiment = context.experiment;
+    let raw = context.raw_dir(key);
+    let worktree = Worktree::add(&experiment.repo, &task.base_sha, &context.work_dir(key))?;
+    let env = environment(experiment);
+
+    let prompt_file = raw.join("prompt.md");
+    write(&prompt_file, prompt)?;
+    let task_file = raw.join("task.md");
+    write(&task_file, &task.statement)?;
+
+    let mut vars = context.base_vars(task, name);
+    vars.insert("worktree", worktree.dir().to_string_lossy().into_owned());
+    vars.insert("task_file", task_file.to_string_lossy().into_owned());
+    vars.insert("prompt_file", prompt_file.to_string_lossy().into_owned());
+    vars.insert("result_dir", raw.to_string_lossy().into_owned());
+
+    for (index, template) in condition.prepare.iter().enumerate() {
+        let argv = expand(template, &vars)?;
+        let outcome = proc::run(&Job {
+            argv: &argv,
+            cwd: worktree.dir(),
+            env: &env,
+            limit: context.timeout(experiment.oracle_timeout_secs),
+            log: &raw.join(format!("prepare-{index}")),
+            stdin: None,
+        })?;
+        if !outcome.exit.success() {
+            return Err(MpwError::Unavailable(format!(
+                "prepare step {index} for condition {name} exited with {:?}: {}",
+                outcome.exit,
+                argv.join(" ")
+            )));
+        }
+    }
+    result.context_sha256 = fingerprint(worktree.dir())?;
+
+    let agent = expand(&experiment.agent, &vars)?;
+    let outcome = proc::run(&Job {
+        argv: &agent,
+        cwd: worktree.dir(),
+        env: &env,
+        limit: context.timeout(experiment.agent_timeout_secs),
+        log: &raw.join("agent"),
+        stdin: Some(&prompt_file),
+    })?;
+    result.duration_ms = outcome.elapsed.as_millis() as u64;
+    result.agent_exit = outcome.exit.code();
+    let usage = File::open(&outcome.stdout)
+        .map(|file| ledger::parse(experiment.provider, file))
+        .map_err(|err| MpwError::Unavailable(format!("read agent output: {err}")))?;
+    result.total_tokens = total_tokens(&usage);
+    result.usage = Some(usage);
+    result.change = worktree.change_summary();
+
+    let present: Vec<String> = task.test_files.clone();
+    worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
+    let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
+    let passed = all_passed(&runs);
+    result.oracle = runs;
+    result.passed = passed;
+    result.status = if passed {
+        Status::Passed
+    } else if outcome.exit == Exit::TimedOut {
+        Status::AgentTimeout
+    } else {
+        Status::Failed
+    };
+    Ok(())
+}
+
+/// Replays each task without an agent: the owner's tests must fail on the parent commit and
+/// pass on the merge commit. Progress goes to `log`, one line per task.
+pub fn validate(
+    experiment: &Experiment,
+    set: &mut TaskSet,
+    data: &Path,
+    work: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    for task in &mut set.tasks {
+        let check = |sha: &str, label: &str| -> Result<bool> {
+            let dir = work.join(format!("validate-{}-{label}", task.id));
+            let tree = Worktree::add(&experiment.repo, sha, &dir)?;
+            tree.apply_tests(&task.merge_sha, &task.test_files, &task.removed_tests)?;
+            let runs = run_oracle(
+                experiment,
+                task,
+                tree.dir(),
+                &data.join("raw").join(format!("validate-{}", task.id)),
+                label,
+            )?;
+            Ok(all_passed(&runs))
+        };
+        let fails_before = !check(&task.base_sha, "before")?;
+        let passes_after = check(&task.merge_sha, "after")?;
+        task.validation = Some(Validation {
+            fails_before,
+            passes_after,
+        });
+        log(&format!(
+            "{}: fails before = {fails_before}, passes after = {passes_after}",
+            task.id
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpw_core::ledger::Tokens;
+
+    #[test]
+    fn total_tokens_adds_every_kind_and_is_none_without_usage() {
+        let usage = Usage {
+            tokens: Some(Tokens {
+                input_tokens: 10,
+                cached_tokens: 200,
+                cache_creation_tokens: 30,
+                output_tokens: 4,
+            }),
+            ..Usage::default()
+        };
+        assert_eq!(total_tokens(&usage), Some(244));
+        assert_eq!(total_tokens(&Usage::default()), None);
+    }
+
+    #[test]
+    fn trial_ids_are_stable() {
+        let key = TrialKey {
+            task: "pr-7".into(),
+            condition: "C".into(),
+            replicate: 3,
+        };
+        assert_eq!(key.id(), "pr-7.C.r3");
+    }
+}
