@@ -16,7 +16,9 @@
 //! daemon. A project's level is its oldest active task plus the tasks done in 7 days.
 
 use mpw_core::claims::{ClaimStore, TaskEvent};
+use mpw_core::compiler::{compile, CompileOptions, Role, Target};
 use mpw_core::lanes::{Lane, LaneSet, TaskNode, TaskStatus, DEFAULT_PAGE_SIZE};
+use mpw_core::record::NodeKind;
 use mpw_core::ruleset::{ChainEntry, RuleChange, RuleScope};
 use mpw_core::status::Transition;
 use mpw_core::{MpwError, Result, SqliteStore};
@@ -32,6 +34,9 @@ pub const STALE_HEARTBEAT_MS: i64 = 2 * HOUR_MS;
 pub const MAX_REVIEW_LOOPS: usize = 2;
 const MAX_NEEDS_YOU: usize = 50;
 const TEXT_LIMIT: usize = 200;
+/// Longest task summary or detail text sent to a client.
+const DETAIL_LIMIT: usize = 4000;
+const MAX_CHECKLIST: usize = 50;
 
 /// Time a task may spend in a status before it is called slow.
 pub const fn baseline_ms(status: TaskStatus) -> Option<i64> {
@@ -274,6 +279,153 @@ impl Board {
     }
 }
 
+impl Board {
+    /// One task in detail (`MPW-WP21`): its text, acceptance checklist, what it waits on and
+    /// what it opens, and the rules that apply to it.
+    pub fn task(&self, project: &str, key: &str, now_ms: i64) -> Result<Value> {
+        let view = self.view()?;
+        view.require_project(project)?;
+        let node = match view.index.node(key)? {
+            Some(node)
+                if node.kind == NodeKind::Task && !node.retired && node.project == project =>
+            {
+                node
+            }
+            _ => return Err(MpwError::InvalidInput(format!("no task '{key}'"))),
+        };
+        let entry = view.tasks.iter().find(|task| task.key == key);
+        let by_key: BTreeMap<&str, &TaskNode> = view
+            .tasks
+            .iter()
+            .map(|task| (task.key.as_str(), task))
+            .collect();
+        let events = view.claims.events(key)?;
+        let signals = view.signals(now_ms)?;
+        let signal = signals.get(key);
+        let since_ms = entry.map(|task| {
+            events
+                .iter()
+                .rev()
+                .find(|event| event.to == task.status)
+                .map_or(task.created_at_ms, |event| event.at_ms)
+        });
+        let related = |keys: Vec<&str>| -> Vec<Value> {
+            keys.into_iter()
+                .map(|other| {
+                    let task = by_key.get(other);
+                    json!({
+                        "key": other,
+                        "title": task.map_or_else(|| other.to_owned(), |task| clip(&task.title)),
+                        "status": task.map(|task| task.status.as_str()),
+                    })
+                })
+                .collect()
+        };
+        let prerequisites = related(
+            entry
+                .map(|task| task.depends_on.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+        );
+        let opens = related(
+            view.tasks
+                .iter()
+                .filter(|other| other.depends_on.iter().any(|dependency| dependency == key))
+                .map(|other| other.key.as_str())
+                .collect(),
+        );
+        let text_attr = |name: &str| node.attrs.get(name).and_then(Value::as_str).map(clip);
+        let ruleset = view.index.effective_ruleset(project, Some(key))?;
+        Ok(json!({
+            "key": node.key,
+            "project": project,
+            "title": clip(&node.title),
+            "summary": clip_to(&node.summary, DETAIL_LIMIT),
+            "body": node.body.as_deref().map(|body| clip_block(body, DETAIL_LIMIT)),
+            "status": entry.map(|task| task.status.as_str()),
+            "importance": entry.map(|task| task.importance),
+            "since_ms": since_ms,
+            "owner": signal.and_then(|signal| signal.owner.clone()),
+            "last_note": signal.and_then(|signal| signal.last_note.clone()),
+            "warnings": signal.map_or_else(Vec::new, |signal| signal.warnings.clone()),
+            "environment": text_attr("environment"),
+            "lock": text_attr("lock"),
+            "open_questions": view.claims.open_question_counts()?.get(key).copied().unwrap_or(0),
+            "acceptance": node.body.as_deref().map_or_else(Vec::new, checklist),
+            "prerequisites": prerequisites,
+            "opens": opens,
+            "rules": ruleset.rules.iter().map(|rule| json!({
+                "key": rule.key,
+                "clause": rule.clause,
+                "title": clip(&rule.title),
+                "scope": match &rule.scope {
+                    RuleScope::Project => "project",
+                    RuleScope::Task(_) => "task",
+                },
+            })).collect::<Vec<_>>(),
+            "ruleset_hash": ruleset.hash,
+        }))
+    }
+
+    /// What each role reads at the start, against its budget (`MPW-WP07` compiler, Claude
+    /// target), for the project's rules without any one task.
+    pub fn rules_budget(&self, project: &str) -> Result<Value> {
+        let view = self.view()?;
+        view.require_project(project)?;
+        let ruleset = view.index.effective_ruleset(project, None)?;
+        let edges = view.index.edges()?;
+        let roles: Vec<Value> = Role::ALL
+            .into_iter()
+            .map(|role| {
+                let options = CompileOptions {
+                    role,
+                    target: Target::Claude,
+                    budget_tokens: None,
+                };
+                match compile(&ruleset, None, &edges, options) {
+                    Ok(compiled) => json!({
+                        "role": role.as_str(),
+                        "budget_tokens": compiled.report.budget_tokens,
+                        "tokens": compiled.report.tokens,
+                        "always_tokens": compiled.report.always_tokens,
+                        "included": compiled.report.included.len(),
+                        "omitted": compiled.report.omitted.len(),
+                    }),
+                    Err(err) => json!({
+                        "role": role.as_str(),
+                        "budget_tokens": role.default_budget(),
+                        "error": clip(&err.to_string()),
+                    }),
+                }
+            })
+            .collect();
+        Ok(json!({ "ruleset_hash": ruleset.hash, "roles": roles }))
+    }
+}
+
+/// The `- [ ]` / `- [x]` lines of a task body.
+fn checklist(body: &str) -> Vec<Value> {
+    body.lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let rest = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))?;
+            let (done, text) = if let Some(text) = rest.strip_prefix("[ ]") {
+                (false, text)
+            } else if let Some(text) = rest
+                .strip_prefix("[x]")
+                .or_else(|| rest.strip_prefix("[X]"))
+            {
+                (true, text)
+            } else {
+                return None;
+            };
+            Some(json!({ "text": clip(text), "done": done }))
+        })
+        .take(MAX_CHECKLIST)
+        .collect()
+}
+
 fn is_active(status: TaskStatus) -> bool {
     matches!(
         status,
@@ -283,15 +435,32 @@ fn is_active(status: TaskStatus) -> bool {
 
 /// Foreign text, bounded and without control characters.
 fn clip(text: &str) -> String {
+    clip_to(text, TEXT_LIMIT)
+}
+
+fn clip_to(text: &str, limit: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > TEXT_LIMIT {
-        flat.chars().take(TEXT_LIMIT - 1).collect::<String>() + "…"
+    if flat.chars().count() > limit {
+        flat.chars().take(limit - 1).collect::<String>() + "…"
     } else {
         flat
+    }
+}
+
+/// Foreign text that keeps its line breaks, bounded and without other control characters.
+fn clip_block(text: &str, limit: usize) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect();
+    if clean.chars().count() > limit {
+        clean.chars().take(limit - 1).collect::<String>() + "…"
+    } else {
+        clean
     }
 }
 
