@@ -1,179 +1,197 @@
-import { renderChain, type ChainMode } from "./chain.ts";
 import { makeDom, type Child, type DomEvent, type DomNode, type MountTarget } from "./dom.ts";
+import { codeOf } from "./format.ts";
+import { createTranslator, type Translator } from "./i18n.ts";
+import { banner, emptyState, listCard } from "./kit/primitives.ts";
+import { fid as fidAttr, type Env, type Nav } from "./screens/common.ts";
+import { projectRows, renderHome } from "./screens/home.ts";
+import { LANE_ORDER, projectIntro, renderBoard, type LaneState } from "./screens/projects.ts";
+import { renderRules, rulesIntro, type RulesState } from "./screens/rules.ts";
+import { notFound, renderTask } from "./screens/task.ts";
 import type {
   DaemonClient,
   HomeView,
   LaneName,
   LanePage,
+  Locale,
   MountHandle,
   MountOptions,
   ProjectView,
+  RuleBudget,
+  TaskDetail,
 } from "./types.ts";
-import {
-  LANE_ORDER,
-  projectHeader,
-  renderHome,
-  renderLane,
-  type Env,
-  type LaneState,
-} from "./views.ts";
 
 const PAGE_SIZE = 5;
 const DEFAULT_REFRESH_MS = 15_000;
 
-type Route = { readonly name: "home" } | { readonly name: "project"; readonly id: string };
+type ProjectTab = "tasks" | "rules";
 
-export function parseRoute(hash: string): Route {
-  const match = /^#\/p\/([a-z0-9-]{1,64})\/?$/.exec(hash);
-  const id = match?.[1];
-  return id === undefined ? { name: "home" } : { name: "project", id };
-}
+/** Where the person is. It lives in memory only: the address never carries an id. */
+type View =
+  | { readonly name: "home" }
+  | { readonly name: "projects" }
+  | { readonly name: "project"; readonly id: string; readonly tab: ProjectTab }
+  | { readonly name: "task"; readonly project: string; readonly key: string };
 
-function hashOf(route: Route): string {
-  return route.name === "home" ? "#/" : `#/p/${route.id}`;
-}
-
-function sameRoute(a: Route, b: Route): boolean {
-  return hashOf(a) === hashOf(b);
+function viewKey(view: View): string {
+  switch (view.name) {
+    case "project":
+      return `project:${view.id}:${view.tab}`;
+    case "task":
+      return `task:${view.key}`;
+    default:
+      return view.name;
+  }
 }
 
 interface ProjectState {
   readonly view: ProjectView;
   readonly lanes: Record<LaneName, LaneState>;
-  mode: ChainMode;
+  readonly rules: RulesState;
+  budget: { value: RuleBudget | null; failed: string | null };
 }
 
+type Focus = { readonly kind: "heading" } | { readonly kind: "fid"; readonly id: string } | { readonly kind: "keep" };
+
 /**
- * Mounts the Mind Place Workstation UI into `el`, bound to `client`.
+ * Mounts the Mind Place Workstation content into `el`, bound to `client`.
  *
- * Two views, chosen by the address hash: the home page (`#/`) and a project page
- * (`#/p/<project>`). The open view refreshes on a timer and keeps what the person
- * has asked for, such as extra lane pages. Everything shown is built with text
- * nodes, so text from the project log cannot become markup.
+ * It is content for a host shell: by default no sidebar, top bar, search, theme button or
+ * destination title is drawn. Two tabs (Home and Projects) lead into a project (Tasks and
+ * Rules) and into one task. Where the person is stays in memory; the address never changes.
+ * Everything shown is built with text nodes, so text from the project log cannot become
+ * markup. `destroy()` removes the listener, the refresh timer and all the DOM.
  */
 export function mount(el: MountTarget, client: DaemonClient, options: MountOptions = {}): MountHandle {
   const doc = el.ownerDocument;
-  const win = doc.defaultView ?? null;
   const dom = makeDom(doc);
   const { h } = dom;
   const clock = options.now ?? Date.now;
   const refreshMs = options.refreshMs ?? DEFAULT_REFRESH_MS;
+  const embedded = options.embedded ?? true;
+  let locale: Locale = options.locale ?? "id";
+  let i18n: Translator = createTranslator(locale, options.messages);
 
   let disposed = false;
   let generation = 0;
-  let route: Route = parseRoute(win?.location.hash ?? "");
+  let view: View = { name: "home" };
   let home: HomeView | null = null;
   let project: ProjectState | null = null;
+  let detail: { readonly value: TaskDetail | null } | null = null;
   let failure: string | null = null;
   let loading = true;
   let updatedAt: number | null = null;
+  let signature = "";
+  let pending: Focus = { kind: "keep" };
   let timer: ReturnType<typeof setInterval> | undefined;
+  /** The element that opened the next view, per view, so going back returns focus to it. */
+  const triggers = new Map<string, string>();
+  const names = new Map<string, string>();
 
-  const shellStatus = h("p", { class: "mpw-status", attrs: { role: "status", "aria-live": "polite" } });
-  const crumbs = h("nav", { class: "mpw-crumbs", attrs: { "aria-label": "Breadcrumb" } });
-  const main = h("main", { class: "mpw-main", attrs: { id: "mpw-main", tabindex: "-1" } });
-  const root = h(
-    "div",
-    { class: "mpw-app", attrs: { "data-mpw-shell": "workstation" } },
-    h(
-      "header",
-      { class: "mpw-header" },
-      h("p", { class: "mpw-wordmark" }, "Mind Place Workstation"),
-      crumbs,
-      shellStatus,
-    ),
-    main,
-  );
+  const root = h("div", { class: "ui2-root mpw-app", attrs: { "data-mpw": "workstation" } });
   el.replaceChildren(root);
 
-  const link = (target: Route, label: Child, className?: string): DomNode =>
-    h(
-      "a",
-      {
-        class: className ?? "mpw-link",
-        attrs: { href: hashOf(target) },
-        on: {
-          click: (event: DomEvent) => {
-            if (event.ctrlKey === true || event.metaKey === true || event.shiftKey === true || (event.button ?? 0) !== 0) {
-              return;
-            }
-            event.preventDefault();
-            go(target);
-          },
-        },
-      },
-      label,
-    );
-
-  const env = (): Env => ({
-    dom,
-    now: clock(),
-    projectLink: (id, label, className) => link({ name: "project", id }, label, className),
-  });
-
-  function renderCrumbs(): void {
-    const parts: Child[] = [link({ name: "home" }, "Home")];
-    if (route.name === "project") {
-      parts.push(h("span", { class: "mpw-crumbs__sep", attrs: { "aria-hidden": "true" } }, "/"));
-      parts.push(h("span", { attrs: { "aria-current": "page" } }, project?.view.name ?? route.id));
-    }
-    crumbs.replaceChildren(...parts.filter((part) => part !== false && part !== null));
+  function projectName(id: string): string {
+    return names.get(id) ?? id;
   }
 
-  function render(): void {
-    if (disposed) {
+  function rememberNames(): void {
+    for (const item of home?.projects ?? []) {
+      names.set(item.id, item.name);
+    }
+    if (project !== null) {
+      names.set(project.view.id, project.view.name);
+    }
+  }
+
+  // ------------------------------------------------------------ navigation
+
+  const nav: Nav = {
+    openProject: (id, from) => go({ name: "project", id, tab: "tasks" }, from),
+    openTask: (key, from) => go({ name: "task", project: key.split("/")[0] ?? "", key }, from),
+    openRules: (id, from) => go({ name: "project", id, tab: "rules" }, from),
+    back: () => goUp(),
+  };
+
+  function parentOf(current: View): View | null {
+    switch (current.name) {
+      case "task":
+        return { name: "project", id: current.project, tab: "tasks" };
+      case "project":
+        return { name: "projects" };
+      default:
+        return null;
+    }
+  }
+
+  /** A drill-down: remembers what opened it and puts focus on the new heading. */
+  function go(next: View, from?: string): void {
+    if (disposed || viewKey(next) === viewKey(view)) {
       return;
     }
-    renderCrumbs();
-    const parts: Child[] = [];
-    const ready = route.name === "home" ? home !== null : project !== null;
-    if (failure !== null) {
-      parts.push(
-        h(
-          "div",
-          { class: "mpw-notice mpw-notice--error", attrs: { role: "alert" } },
-          h("p", {}, ready ? `Could not refresh: ${failure}` : `Could not load: ${failure}`),
-          h("button", { class: "mpw-button", attrs: { type: "button" }, on: { click: () => void load() } }, "Try again"),
-        ),
-      );
+    if (from !== undefined) {
+      triggers.set(viewKey(view), from);
     }
-    if (!ready) {
-      if (failure === null) {
-        parts.push(h("p", { class: "mpw-empty", attrs: { role: "status" } }, loading ? "Loading…" : ""));
-      }
-    } else if (route.name === "home" && home !== null) {
-      parts.push(...renderHome(env(), home));
-    } else if (project !== null) {
-      parts.push(...renderProject(project));
-    }
-    main.replaceChildren(...parts.filter((part) => part !== false));
-    shellStatus.textContent =
-      updatedAt === null
-        ? ""
-        : failure === null
-          ? `Updated ${new Date(updatedAt).toLocaleTimeString()}`
-          : `Offline since ${new Date(updatedAt).toLocaleTimeString()}`;
+    move(next, { kind: "heading" });
   }
 
-  function renderProject(state: ProjectState): Child[] {
-    const e = env();
-    return [
-      projectHeader(e, state.view),
-      h(
-        "div",
-        { class: "mpw-lanes" },
-        ...LANE_ORDER.map((lane) =>
-          renderLane(e, lane, state.lanes[lane], { loadMore: (name) => void loadMore(state, name) }),
-        ),
-      ),
-      renderChain(e, state.view.chain, state.mode, {
-        setMode: (mode) => {
-          state.mode = mode;
-          render();
-        },
-      }),
-    ];
+  /** Goes to an ancestor: focus returns to whatever opened the way down from it. */
+  function goTo(next: View): void {
+    const trigger = triggers.get(viewKey(next));
+    move(next, trigger === undefined ? { kind: "heading" } : { kind: "fid", id: trigger });
   }
+
+  function goUp(): void {
+    const parent = parentOf(view);
+    if (parent !== null) {
+      goTo(parent);
+    }
+  }
+
+  function move(next: View, focus: Focus): void {
+    view = next;
+    pending = focus;
+    failure = null;
+    signature = "";
+    project = view.name === "project" && project?.view.id === view.id ? project : null;
+    if (view.name !== "project" && view.name !== "task") {
+      project = null;
+    }
+    detail = null;
+    loading = true;
+    render();
+    void load();
+  }
+
+  function switchTab(next: "home" | "projects"): void {
+    if (view.name === next) {
+      return;
+    }
+    move({ name: next }, { kind: "fid", id: `tab:${next}` });
+  }
+
+  function switchProjectTab(tab: ProjectTab): void {
+    if (view.name !== "project" || view.tab === tab) {
+      return;
+    }
+    const keep = project;
+    view = { ...view, tab };
+    pending = { kind: "fid", id: `subtab:${tab}` };
+    if (keep === null) {
+      loading = true;
+    }
+    render();
+    void load();
+  }
+
+  const onKey = (event: DomEvent): void => {
+    if (event.key === "Escape" && parentOf(view) !== null) {
+      event.preventDefault();
+      goUp();
+    }
+  };
+  el.addEventListener("keydown", onKey);
+
+  // ------------------------------------------------------------ data
 
   async function loadProject(id: string, previous: ProjectState | null): Promise<ProjectState> {
     const view = await client.project(id);
@@ -189,26 +207,56 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         lanes[lane] = { page, shown: wanted, loading: false, failed: null };
       }),
     );
-    return { view, lanes, mode: previous?.mode ?? "list" };
+    return {
+      view,
+      lanes,
+      rules: previous?.rules ?? { mode: "list", selected: null },
+      budget: previous?.budget ?? { value: null, failed: null },
+    };
   }
 
   async function load(): Promise<void> {
     const mine = ++generation;
-    const wanted = route;
+    const wanted = view;
     loading = true;
+    let next = "";
     try {
-      if (wanted.name === "home") {
-        const next = await client.home();
+      if (wanted.name === "home" || wanted.name === "projects") {
+        const value = await client.home();
         if (disposed || mine !== generation) {
           return;
         }
-        home = next;
+        home = value;
+        next = JSON.stringify(value);
+      } else if (wanted.name === "project") {
+        const value = await loadProject(wanted.id, project?.view.id === wanted.id ? project : null);
+        if (wanted.tab === "rules") {
+          try {
+            value.budget = { value: await client.ruleBudget(wanted.id), failed: null };
+          } catch (err) {
+            value.budget = { value: null, failed: err instanceof Error ? err.message : String(err) };
+          }
+        }
+        if (disposed || mine !== generation) {
+          return;
+        }
+        project = value;
+        next = JSON.stringify([value.view, value.lanes, value.budget]);
       } else {
-        const next = await loadProject(wanted.id, project?.view.id === wanted.id ? project : null);
+        let value: TaskDetail | null = null;
+        try {
+          value = await client.task(wanted.project, wanted.key);
+        } catch (err) {
+          // A missing task is an answer, not an outage.
+          if (!/status 400|status 404/.test(err instanceof Error ? err.message : String(err))) {
+            throw err;
+          }
+        }
         if (disposed || mine !== generation) {
           return;
         }
-        project = next;
+        detail = { value };
+        next = JSON.stringify(value);
       }
       failure = null;
       updatedAt = clock();
@@ -217,8 +265,15 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         return;
       }
       failure = err instanceof Error ? err.message : String(err);
+      next = `error:${failure}`;
     }
     loading = false;
+    rememberNames();
+    if (next === signature && pending.kind === "keep") {
+      renderStatus();
+      return;
+    }
+    signature = next;
     render();
   }
 
@@ -229,6 +284,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     }
     lanes.loading = true;
     lanes.failed = null;
+    pending = { kind: "keep" };
     render();
     const want = lanes.shown + PAGE_SIZE;
     try {
@@ -242,30 +298,238 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       if (disposed) {
         return;
       }
-      lanes.failed = `Could not load more: ${err instanceof Error ? err.message : String(err)}`;
+      lanes.failed = err instanceof Error ? err.message : String(err);
     }
     lanes.loading = false;
     render();
   }
 
-  function go(next: Route): void {
-    if (disposed || sameRoute(next, route)) {
-      return;
-    }
-    route = next;
-    home = null;
-    project = null;
-    failure = null;
-    // The browser then reports a hash change; it names the route we are already on.
-    if (win !== null && win.location.hash !== hashOf(next)) {
-      win.location.hash = hashOf(next);
-    }
-    render();
-    void load();
+  // ------------------------------------------------------------ drawing
+
+  const statusLine = h("p", { class: "mpw-status", attrs: { role: "status", "aria-live": "polite" } });
+
+  function renderStatus(): void {
+    statusLine.textContent =
+      updatedAt === null
+        ? ""
+        : failure === null
+          ? i18n.t("status.updated", { time: i18n.time(updatedAt) })
+          : i18n.t("status.offline", { time: i18n.time(updatedAt) });
   }
 
-  const onHashChange = (): void => go(parseRoute(win?.location.hash ?? ""));
-  win?.addEventListener("hashchange", onHashChange);
+  function env(): Env {
+    return { dom, i18n, now: clock(), nav, projectName };
+  }
+
+  function tabButton(
+    id: string,
+    label: string,
+    selected: boolean,
+    onSelect: () => void,
+    siblings: () => DomNode[],
+    className = "mpw-tab",
+  ): DomNode {
+    return h(
+      "button",
+      {
+        class: className,
+        attrs: {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(selected),
+          tabindex: selected ? 0 : -1,
+          ...fidAttr(id),
+        },
+        on: {
+          click: onSelect,
+          keydown: (event: DomEvent) => {
+            const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+            if (step === 0) {
+              return;
+            }
+            event.preventDefault();
+            const all = siblings();
+            const at = all.findIndex((node) => node.getAttribute("data-fid") === id);
+            all[(at + step + all.length) % all.length]?.click();
+          },
+        },
+      },
+      label,
+    );
+  }
+
+  function tabList(label: string, items: readonly { id: string; label: string; selected: boolean; select: () => void }[], className: string): DomNode {
+    const list: DomNode[] = [];
+    const nodes = items.map((item) => tabButton(item.id, item.label, item.selected, item.select, () => list, className));
+    list.push(...nodes);
+    return h("div", { class: "mpw-tabs", attrs: { role: "tablist", "aria-label": label } }, ...nodes);
+  }
+
+  function crumbs(): DomNode | null {
+    const trail: { label: string; to: View | null }[] = [];
+    if (view.name === "project") {
+      trail.push({ label: i18n.t("crumbs.projects"), to: { name: "projects" } });
+      trail.push({ label: projectName(view.id), to: null });
+    } else if (view.name === "task") {
+      trail.push({ label: i18n.t("crumbs.projects"), to: { name: "projects" } });
+      trail.push({ label: projectName(view.project), to: { name: "project", id: view.project, tab: "tasks" } });
+      trail.push({ label: codeOf(view.key), to: null });
+    } else {
+      return null;
+    }
+    return h(
+      "nav",
+      { class: "ui2-breadcrumb", attrs: { "aria-label": i18n.t("crumbs.label") } },
+      h(
+        "ol",
+        { class: "ui2-breadcrumb-list" },
+        ...trail.map((item, index) => {
+          const to = item.to;
+          return h(
+            "li",
+            { class: "ui2-breadcrumb-item" },
+            to === null
+              ? h("span", { class: "ui2-breadcrumb-current", attrs: { "aria-current": "page" } }, item.label)
+              : h(
+                  "button",
+                  {
+                    class: "ui2-breadcrumb-link mpw-crumb",
+                    attrs: { type: "button", ...fidAttr(`crumb:${index}`) },
+                    on: { click: () => goTo(to) },
+                  },
+                  item.label,
+                ),
+          );
+        }),
+      ),
+    );
+  }
+
+  function notice(): DomNode | null {
+    if (failure === null) {
+      return null;
+    }
+    const ready = isReady();
+    return banner(dom, {
+      tone: ready ? "warn" : "danger",
+      title: i18n.t(ready ? "state.staleTitle" : "state.errorTitle"),
+      message: i18n.t("state.errorBody", { reason: failure }),
+      actionLabel: i18n.t("state.retry"),
+      onAction: () => void load(),
+    });
+  }
+
+  function isReady(): boolean {
+    switch (view.name) {
+      case "home":
+      case "projects":
+        return home !== null;
+      case "project":
+        return project !== null;
+      default:
+        return detail !== null;
+    }
+  }
+
+  function body(): Child[] {
+    const e = env();
+    if (!isReady()) {
+      return failure === null
+        ? [h("p", { class: "mpw-loading", attrs: { role: "status" } }, loading ? i18n.t("state.loading") : "")]
+        : [];
+    }
+    if (view.name === "home" && home !== null) {
+      return renderHome(e, home);
+    }
+    if (view.name === "projects" && home !== null) {
+      return [
+        home.projects.length === 0
+          ? emptyState(dom, { title: i18n.t("home.projects.empty.title"), body: i18n.t("home.projects.empty.body") })
+          : listCard(dom, projectRows(e, home, "projects-row"), { "data-list": "projects" }),
+      ];
+    }
+    if (view.name === "project" && project !== null) {
+      return renderProject(e, project, view.tab);
+    }
+    if (view.name === "task" && detail !== null) {
+      return detail.value === null ? [notFound(e)] : renderTask(e, detail.value);
+    }
+    return [];
+  }
+
+  function renderProject(e: Env, state: ProjectState, tab: ProjectTab): Child[] {
+    const sub = tabList(
+      i18n.t("tabs.project"),
+      [
+        { id: "subtab:tasks", label: i18n.t("tabs.tasks"), selected: tab === "tasks", select: () => switchProjectTab("tasks") },
+        { id: "subtab:rules", label: i18n.t("tabs.rules"), selected: tab === "rules", select: () => switchProjectTab("rules") },
+      ],
+      "mpw-tab mpw-tab--sub",
+    );
+    const content =
+      tab === "tasks"
+        ? renderBoard(e, state.view, state.lanes, { loadMore: (lane) => void loadMore(state, lane) })
+        : renderRules(e, state.view, state.rules, state.budget, {
+            setMode: (mode) => {
+              state.rules.mode = mode;
+              pending = { kind: "keep" };
+              render();
+            },
+            select: (key) => {
+              state.rules.selected = key;
+              pending = { kind: "keep" };
+              render();
+            },
+          });
+    return [...(tab === "tasks" ? projectIntro(e, state.view) : rulesIntro(e, state.view)), sub, ...content];
+  }
+
+  function activeFid(): string | null {
+    const active = doc.activeElement;
+    return active === undefined || active === null ? null : active.getAttribute("data-fid");
+  }
+
+  function render(): void {
+    if (disposed) {
+      return;
+    }
+    const keepFid = activeFid();
+    const top = view.name === "home" || view.name === "projects";
+    const section = view.name === "home" ? "home" : "projects";
+    const chrome = [
+      embedded
+        ? null
+        : h("header", { class: "mpw-header" }, h("p", { class: "mpw-wordmark" }, i18n.t("standalone.title"))),
+      tabList(
+        i18n.t("nav.label"),
+        [
+          { id: "tab:home", label: i18n.t("nav.home"), selected: section === "home", select: () => switchTab("home") },
+          { id: "tab:projects", label: i18n.t("nav.projects"), selected: section === "projects", select: () => switchTab("projects") },
+        ],
+        "mpw-tab",
+      ),
+      top ? null : crumbs(),
+      notice(),
+      h("div", { class: "mpw-content", attrs: { id: "mpw-main", "aria-live": "off" } }, ...body()),
+      statusLine,
+    ];
+    root.replaceChildren(...chrome.filter((part): part is DomNode => part !== null));
+    renderStatus();
+    const focus = pending;
+    if (focus.kind !== "keep") {
+      const target =
+        focus.kind === "heading"
+          ? (root.querySelector('[data-heading="true"]') ?? root.querySelector("h2"))
+          : root.querySelector(`[data-fid="${focus.id}"]`);
+      // The new view may still be loading: keep the wish until what it names is on screen.
+      if (target !== null || isReady()) {
+        pending = { kind: "keep" };
+      }
+      target?.focus();
+    } else if (keepFid !== null) {
+      root.querySelector(`[data-fid="${keepFid}"]`)?.focus();
+    }
+  }
 
   render();
   void load();
@@ -277,17 +541,31 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     }, refreshMs);
   }
 
+  const destroy = (): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    generation += 1;
+    if (timer !== undefined) {
+      clearInterval(timer);
+    }
+    el.removeEventListener("keydown", onKey);
+    el.replaceChildren();
+  };
+
   return {
-    unmount(): void {
-      if (disposed) {
+    destroy,
+    unmount: destroy,
+    setLocale(next: Locale): void {
+      if (disposed || next === locale) {
         return;
       }
-      disposed = true;
-      if (timer !== undefined) {
-        clearInterval(timer);
-      }
-      win?.removeEventListener("hashchange", onHashChange);
-      el.replaceChildren();
+      locale = next;
+      i18n = createTranslator(locale, options.messages);
+      pending = { kind: "keep" };
+      render();
     },
   };
 }
+

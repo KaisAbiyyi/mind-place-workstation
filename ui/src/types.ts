@@ -121,15 +121,78 @@ export interface ProjectView {
   readonly chain: readonly ChainEntry[];
 }
 
+/** A task as the detail view shows it (`GET /v1/projects/<id>/tasks/<kind>/<name>`). */
+export interface TaskDetail {
+  readonly key: string;
+  readonly project: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly body: string | null;
+  readonly status: TaskStatus | null;
+  readonly importance: number | null;
+  readonly since_ms: number | null;
+  readonly owner: string | null;
+  readonly last_note: string | null;
+  readonly warnings: readonly Warning[];
+  readonly environment: string | null;
+  readonly lock: string | null;
+  readonly open_questions: number;
+  readonly acceptance: readonly { readonly text: string; readonly done: boolean }[];
+  readonly prerequisites: readonly TaskRef[];
+  readonly opens: readonly TaskRef[];
+  readonly rules: readonly {
+    readonly key: string;
+    readonly clause: string | null;
+    readonly title: string;
+    readonly scope: "project" | "task";
+  }[];
+  readonly ruleset_hash: string;
+}
+
+export interface TaskRef {
+  readonly key: string;
+  readonly title: string;
+  /** `null` when the task no longer exists. */
+  readonly status: TaskStatus | null;
+}
+
+export type RoleName = "implementor" | "reviewer" | "planner";
+
+/** What one role reads at the start, against its budget (`GET .../rules/budget`). */
+export interface RoleBudget {
+  readonly role: RoleName;
+  readonly budget_tokens: number;
+  readonly tokens?: number;
+  readonly always_tokens?: number;
+  readonly included?: number;
+  readonly omitted?: number;
+  /** Set instead of the counts when the rules could not be compiled. */
+  readonly error?: string;
+}
+
+export interface RuleBudget {
+  readonly ruleset_hash: string;
+  readonly roles: readonly RoleBudget[];
+}
+
 export interface DaemonClient {
   health(): Promise<DaemonHealth>;
   home(): Promise<HomeView>;
   project(id: string): Promise<ProjectView>;
   lane(project: string, lane: LaneName, offset: number, limit: number): Promise<LanePage>;
+  task(project: string, key: string): Promise<TaskDetail>;
+  ruleBudget(project: string): Promise<RuleBudget>;
 }
 
+export type Locale = "id" | "en";
+
 export interface MountHandle {
+  /** Removes the listeners, the refresh timer and everything mounted. Safe to call twice. */
+  destroy(): void;
+  /** The same as `destroy()`. */
   unmount(): void;
+  /** Switches the language without losing the open view. */
+  setLocale(locale: Locale): void;
 }
 
 export interface MountOptions {
@@ -137,4 +200,13 @@ export interface MountOptions {
   readonly now?: () => number;
   /** How often the open view refreshes, in milliseconds; `0` turns it off. Default 15000. */
   readonly refreshMs?: number;
+  /**
+   * Content only: no sidebar, top bar, search, theme button or destination title (the host
+   * shell owns them). Default `true`. `false` adds a small standalone header.
+   */
+  readonly embedded?: boolean;
+  /** Default `"id"`. */
+  readonly locale?: Locale;
+  /** Replaces single messages by key, per locale, so a host can supply its own wording. */
+  readonly messages?: Readonly<Partial<Record<Locale, Readonly<Record<string, string>>>>>;
 }

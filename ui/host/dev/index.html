@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Mind Place Workstation · harness</title>
+    <link rel="stylesheet" href="kit/tokens.css" />
+    <link rel="stylesheet" href="kit/primitives.css" />
+    <link rel="stylesheet" href="mpw.css" />
+    <link rel="stylesheet" href="shell.css" />
+  </head>
+  <body class="ui2-root">
+    <!--
+      Dev harness only: it imitates the Mind Place shell (sidebar 232 px, top bar 56 px, UI2
+      tokens) so the content can be seen whole and photographed. It is not part of the
+      content and is not exported from the package.
+    -->
+    <div class="shell">
+      <nav class="shell-side" aria-label="Mind Place">
+        <p class="shell-logo">Mind Place</p>
+        <a class="shell-link" href="#" aria-disabled="true">Beranda</a>
+        <a class="shell-link" href="#" aria-disabled="true">Memori</a>
+        <a class="shell-link" href="#" aria-disabled="true">Arsip</a>
+        <a class="shell-link shell-link--current" href="#" aria-current="page">Workstation</a>
+        <a class="shell-link" href="#" aria-disabled="true">Pengaturan</a>
+      </nav>
+      <div class="shell-main">
+        <header class="shell-top">
+          <ol class="shell-crumbs">
+            <li>Beranda</li>
+            <li aria-current="page">Workstation</li>
+          </ol>
+          <div class="shell-tools">
+            <button class="ui2-btn ui2-btn-sm" type="button" id="lang" aria-label="Bahasa">ID</button>
+            <button class="ui2-btn ui2-btn-sm" type="button" id="theme" aria-label="Tema">Terang</button>
+          </div>
+        </header>
+        <main class="shell-page">
+          <h1 class="ui2-h1" id="shell-title">Workstation</h1>
+          <div id="workstation"></div>
+        </main>
+      </div>
+    </div>
+    <noscript>JavaScript is required.</noscript>
+    <script type="module" src="harness.js"></script>
+  </body>
+</html>

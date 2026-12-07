@@ -5,6 +5,8 @@ import type {
   LaneName,
   LanePage,
   ProjectView,
+  RuleBudget,
+  TaskDetail,
   TaskItem,
 } from "../src/index.ts";
 
@@ -167,15 +169,59 @@ export function projectView(): ProjectView {
   };
 }
 
+export function taskDetail(partial: Partial<TaskDetail> = {}): TaskDetail {
+  return {
+    key: "demo/task/running",
+    project: "demo",
+    title: "Parse the log",
+    summary: "Read the log and build the index.",
+    body: "Read the log and build the index.\nTake care with partial lines.\n- [x] parser written\n- [ ] round-trip test",
+    status: "in_progress",
+    importance: 2,
+    since_ms: NOW - 10 * HOUR,
+    owner: "agent-one",
+    last_note: "wrote the parser",
+    warnings: [{ code: "stale_heartbeat", duration_ms: 10 * HOUR }],
+    environment: "Cloud",
+    lock: "mpw-ui",
+    open_questions: 1,
+    acceptance: [
+      { text: "parser written", done: true },
+      { text: "round-trip test", done: false },
+    ],
+    prerequisites: [{ key: "demo/task/old", title: "Old task", status: "done" }],
+    opens: [{ key: "demo/task/ready1", title: "Next task", status: "ready" }],
+    rules: [
+      { key: "demo/rule/a2", clause: "R-001", title: "Check your work, and say how", scope: "project" },
+      { key: "demo/rule/t1", clause: "T-01", title: "Never log a secret", scope: "task" },
+    ],
+    ruleset_hash: `sha256:${"cd".repeat(32)}`,
+    ...partial,
+  };
+}
+
+export function ruleBudget(): RuleBudget {
+  return {
+    ruleset_hash: `sha256:${"ab".repeat(32)}`,
+    roles: [
+      { role: "implementor", budget_tokens: 2000, tokens: 1420, always_tokens: 1000, included: 2, omitted: 0 },
+      { role: "reviewer", budget_tokens: 3000, tokens: 980, always_tokens: 900, included: 2, omitted: 1 },
+      { role: "planner", budget_tokens: 4000, error: "two rules contradict each other" },
+    ],
+  };
+}
+
 export interface Calls {
   home: number;
   project: string[];
   lane: [string, LaneName, number, number][];
+  task: string[];
+  budget: string[];
 }
 
 /** A client over fixed data that records what the UI asked for. */
 export function fakeClient(overrides: Partial<DaemonClient> = {}): { client: DaemonClient; calls: Calls } {
-  const calls: Calls = { home: 0, project: [], lane: [] };
+  const calls: Calls = { home: 0, project: [], lane: [], task: [], budget: [] };
   const client: DaemonClient = {
     health: async () => ({
       status: "read-only",
@@ -198,6 +244,17 @@ export function fakeClient(overrides: Partial<DaemonClient> = {}): { client: Dae
     lane: async (project, lane, offset, limit) => {
       calls.lane.push([project, lane, offset, limit]);
       return lanePage(lane === "now" ? "now" : lane, lane === "now" ? 11 : 1, offset, limit);
+    },
+    task: async (project, key) => {
+      calls.task.push(key);
+      if (key === "demo/task/gone") {
+        throw new Error("Daemon request failed with status 400: no task 'demo/task/gone'");
+      }
+      return taskDetail({ key, project });
+    },
+    ruleBudget: async (project) => {
+      calls.budget.push(project);
+      return ruleBudget();
     },
     ...overrides,
   };
