@@ -21,11 +21,11 @@
 //!   on the text that is injected. The estimate is deliberately on the high side.
 
 use crate::projection::{attr_f64, attr_str, Edge, Node};
-use crate::record::Relation;
 use crate::ruleset::{EffectiveRule, EffectiveRuleset};
+use crate::utility::{lint_contradictions, ClauseUtility};
 use crate::{MpwError, Result};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Conservative bytes per token of the estimator.
 pub const BYTES_PER_TOKEN: usize = 3;
@@ -239,6 +239,21 @@ pub fn compile(
     edges: &[Edge],
     options: CompileOptions,
 ) -> Result<Compiled> {
+    compile_with_utility(ruleset, task, edges, options, &BTreeMap::new())
+}
+
+/// Compiles `ruleset` and `task` using computed per-clause utility scores (`MPW-WP14`).
+///
+/// Rules whose [`ClauseUtility::evict`] flag is set are omitted with reason `"evicted"`
+/// (remaining intact in the rule chain). Non-evicted rules use [`ClauseUtility::score`] to
+/// prioritize retention when the compiled prompt approaches the role's token budget.
+pub fn compile_with_utility(
+    ruleset: &EffectiveRuleset,
+    task: Option<&Node>,
+    edges: &[Edge],
+    options: CompileOptions,
+    utilities: &BTreeMap<String, ClauseUtility>,
+) -> Result<Compiled> {
     reject_contradictions(ruleset, edges)?;
     let budget = options
         .budget_tokens
@@ -272,11 +287,15 @@ pub fn compile(
             Role::parse(role)
                 .ok_or_else(|| violation(format!("rule {who}: unknown role {role:?}")))?;
         }
-        let utility = match rule.attrs.get("utility") {
+        let base_utility = match rule.attrs.get("utility") {
             None => DEFAULT_UTILITY,
             Some(_) => attr_f64(&rule.attrs, "utility")
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| violation(format!("rule {who}: utility must be a number")))?,
+        };
+        let (utility, evicted) = match utilities.get(&rule.key) {
+            Some(scored) => (scored.score, scored.evict),
+            None => (base_utility, false),
         };
         let skip = if !roles.is_empty() && !roles.iter().any(|r| r == options.role.as_str()) {
             Some("role")
@@ -292,6 +311,8 @@ pub fn compile(
                 .any(|glob| task_paths.iter().any(|path| overlaps(glob, path)))
         {
             Some("paths")
+        } else if evicted {
+            Some("evicted")
         } else {
             None
         };
@@ -366,19 +387,11 @@ fn violation(message: String) -> MpwError {
 }
 
 fn reject_contradictions(ruleset: &EffectiveRuleset, edges: &[Edge]) -> Result<()> {
-    let keys: BTreeSet<&str> = ruleset.rules.iter().map(|rule| rule.key.as_str()).collect();
-    let clash = edges
-        .iter()
-        .filter(|edge| edge.rel == Relation::Contradicts)
-        .filter(|edge| keys.contains(edge.from.as_str()) && keys.contains(edge.to.as_str()))
-        .min();
-    match clash {
-        Some(edge) => Err(violation(format!(
-            "rules {} and {} contradict each other; supersede or retire one",
-            edge.from, edge.to
-        ))),
-        None => Ok(()),
+    let report = lint_contradictions(ruleset, &[], edges);
+    if let Some(issue) = report.errors().next() {
+        return Err(violation(issue.message.clone()));
     }
+    Ok(())
 }
 
 struct Tokens {

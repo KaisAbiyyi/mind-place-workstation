@@ -58,3 +58,21 @@ Task membaca `kind`, `paths` (path atau folder berakhiran `/`), `skills` dan `mc
 **Lint kontradiksi.** Dua rule efektif yang dihubungkan edge `contradicts` membuat kompilasi gagal. Lint yang lebih luas ada di WP14.
 
 **Belum ada.** Konteks reviewer memakai ruleset saat ini, bukan versi yang di-pin saat claim (hash di-pin ada di `mpw task show`). Penghitung token sungguhan menggantikan perkiraan byte. Hook `additionalContext` dan injeksi tepat waktu (butir 7) menunggu WP08.
+
+## Utilitas, eviction dan lint kontradiksi (WP14)
+
+Diterapkan `mpw-core::utility` serta perintah CLI `mpw rule utility` dan `mpw rule lint`.
+
+- **Skor utilitas deterministik per clause (`score_clause_utilities`):** dihitung tanpa jam/acak dari `attrs.utility` (default `0.5`), jumlah sitasi temuan review di ledger (`review_findings_by_clause`), temuan review WP13 (`P0`/`P1`/`P2`), serta peluruhan ringan untuk clause dorman pada dispatch bersih.
+- **Eviction dari set kompilasi (`compile_with_utility`):** clause non-pinned dengan skor di bawah ambang (`0.2` default, `--eviction-threshold`) dibuang dari hasil kompilasi (`reason: "evicted"`), dan jika masih melewati budget token, clause berskor terendah dibuang berikutnya (`reason: "budget"`). Node rule tetap utuh di op log dan `rule_chain()`.
+- **Lint `contradicts` (`lint_contradictions`):** melaporkan kontradiksi aktif langsung, kontradiksi diri sendiri, kontradiksi yang diwarisi melalui perubahan `editorial` saja (error), kontradiksi leluhur pasca-`amend`, duplikasi clause aktif (fork), serta edge `contradicts` basi (warning).
+- **Dedup lesson deterministik (`deduplicate_lessons`):** menggabungkan kandidat lesson lintas task/run berdasarkan `deterministic_lesson_key`, menyatukan evidence serta cakupan secara independen terhadap urutan input, dan menandai kecocokan dengan rule aktif di chain.
+
+## Skills manager (WP15)
+
+Diterapkan `mpw-core::skills` dan perintah `mpw skill <command>`:
+
+- **Fetch registry gratis & pin commit:** mengambil indeks JSON dari registry terbuka (`https://`, loopback `http://`, atau file lokal) maupun repositori Git ter-pin commit 40-hex, lalu mencatat commit, digest `sha256`, daftar berkas, serta label `trusted` di `.mindplace/skills.lock`.
+- **Diff sebelum install/update:** `mpw skill diff` dan `mpw skill install`/`update` (tanpa `--apply`) menampilkan unified diff berkas sebelum mengubah `.mindplace/skills/<nama>/` atau `skills.lock`.
+- **Install per project, aktif per task:** skill dipasang di `.mindplace/skills/<nama>/` tanpa menyentuh checkout utama, lalu diaktifkan khusus per task (`mpw skill activate <nama> --task <task>` atau `attrs.skills`). `mpw skill sync`, `mpw context compile --out`, dan dispatch daemon menulis hanya subset skill aktif ke lokasi agent di worktree task (`.claude/skills/` untuk Claude Code, `.agents/skills/` untuk Codex dan `agy`).
+- **Rekomendasi skill dengan alasan:** `mpw skill recommend <task>` memberikan saran skill beserta alasan yang dapat diaudit (heuristik offline deterministik atau melalui `LlmClient` ber-schema).

@@ -15,7 +15,10 @@
 //! `/v1/projects/<id>/lanes/<lane>?offset=&limit=`.
 
 use crate::board::Board;
-use crate::runtime::{decode, DispatchRequest, HookRequest, Runtime};
+use crate::runtime::{
+    decode, DispatchRequest, HookRequest, PtyCloseRequest, PtyInputRequest, PtyResizeRequest,
+    ResumeRequest, Runtime,
+};
 use crate::{validate_loopback_bind, DaemonConfig, DaemonService};
 use mpw_core::{MpwError, Result};
 use serde_json::{json, Value};
@@ -450,9 +453,23 @@ fn mutate(
         "/v1/dispatch" if runtime.authorize_owner(token) => {
             decode::<DispatchRequest>(&request.body).and_then(|body| runtime.dispatch(body))
         }
-        "/v1/dispatch" => Err(MpwError::ContractViolation(
-            "invalid daemon owner credential".into(),
-        )),
+        "/v1/resume" if runtime.authorize_owner(token) => {
+            decode::<ResumeRequest>(&request.body).and_then(|body| runtime.resume(body))
+        }
+        "/v1/pty/input" if runtime.authorize_owner(token) => {
+            decode::<PtyInputRequest>(&request.body).and_then(|body| runtime.pty_input(body))
+        }
+        "/v1/pty/resize" if runtime.authorize_owner(token) => {
+            decode::<PtyResizeRequest>(&request.body).and_then(|body| runtime.pty_resize(body))
+        }
+        "/v1/pty/close" if runtime.authorize_owner(token) => {
+            decode::<PtyCloseRequest>(&request.body).and_then(|body| runtime.pty_close(body))
+        }
+        "/v1/dispatch" | "/v1/resume" | "/v1/pty/input" | "/v1/pty/resize" | "/v1/pty/close" => {
+            Err(MpwError::ContractViolation(
+                "invalid daemon owner credential".into(),
+            ))
+        }
         "/v1/hooks" => {
             decode::<HookRequest>(&request.body).and_then(|body| runtime.hook(token, body))
         }
@@ -503,6 +520,19 @@ fn number(request: &Request, name: &str, default: usize) -> std::result::Result<
     }
 }
 
+fn number_u64(request: &Request, name: &str, default: u64) -> std::result::Result<u64, ApiError> {
+    match request.query.iter().find(|(key, _)| key == name) {
+        None => Ok(default),
+        Some((_, value)) => value.parse().map_err(|_| {
+            (
+                400,
+                "MPW_INVALID_INPUT",
+                format!("{name} must be a whole number"),
+            )
+        }),
+    }
+}
+
 fn slug(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -538,6 +568,16 @@ fn api(shared: &Shared, request: &Request) -> std::result::Result<Value, ApiErro
             .ok_or_else(not_found)?
             .sessions()
             .map_err(|err| api_error(&err)),
+        ["v1", "pty", dispatch] => {
+            let offset = number_u64(request, "offset", 0)?;
+            let wait_ms = number_u64(request, "wait_ms", 0)?;
+            shared
+                .runtime
+                .as_ref()
+                .ok_or_else(not_found)?
+                .pty_read(dispatch, offset, wait_ms)
+                .map_err(|err| api_error(&err))
+        }
         ["v1", "home"] => shared.board.home(now_ms()).map_err(|err| api_error(&err)),
         ["v1", "projects", id] if slug(id) => shared
             .board

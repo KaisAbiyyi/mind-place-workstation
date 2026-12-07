@@ -3,6 +3,7 @@
 use crate::http::MAX_BODY_BYTES;
 use crate::runtime::{
     decode, endpoint, owner_token, read_bounded, unavailable, DispatchRequest, HookRequest,
+    PtyCloseRequest, PtyInputRequest, PtyResizeRequest, ResumeRequest,
 };
 use mpw_core::{MpwError, Result};
 use serde_json::Value;
@@ -25,6 +26,37 @@ pub fn hook(project: &Path, request: &HookRequest) -> Result<Value> {
 
 pub fn sessions(project: &Path) -> Result<Value> {
     request(project, "/v1/sessions", None)
+}
+
+pub fn resume(project: &Path, body: &ResumeRequest) -> Result<Value> {
+    let token = owner_token(project)?;
+    post(project, "/v1/resume", &token, body)
+}
+
+pub fn pty_read(project: &Path, dispatch: &str, offset: u64, wait_ms: u64) -> Result<Value> {
+    if !crate::runtime::valid_dispatch(dispatch) {
+        return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+    }
+    request(
+        project,
+        &format!("/v1/pty/{dispatch}?offset={offset}&wait_ms={wait_ms}"),
+        None,
+    )
+}
+
+pub fn pty_input(project: &Path, body: &PtyInputRequest) -> Result<Value> {
+    let token = owner_token(project)?;
+    post(project, "/v1/pty/input", &token, body)
+}
+
+pub fn pty_resize(project: &Path, body: &PtyResizeRequest) -> Result<Value> {
+    let token = owner_token(project)?;
+    post(project, "/v1/pty/resize", &token, body)
+}
+
+pub fn pty_close(project: &Path, body: &PtyCloseRequest) -> Result<Value> {
+    let token = owner_token(project)?;
+    post(project, "/v1/pty/close", &token, body)
 }
 
 fn post(project: &Path, route: &str, token: &str, body: &impl serde::Serialize) -> Result<Value> {

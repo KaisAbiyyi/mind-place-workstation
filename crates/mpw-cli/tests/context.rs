@@ -253,3 +253,37 @@ fn a_planner_context_needs_no_task_and_prints_on_request() {
         "{text}"
     );
 }
+
+#[test]
+fn rule_utility_and_lint_cli_report_scores_eviction_and_contradictions() {
+    let dir = project();
+    // Clean project passes lint with zero errors.
+    let lint = json(dir.path(), &["rule", "lint"]);
+    assert_eq!(lint["errors"], 0);
+    assert_eq!(lint["warnings"], 0);
+
+    // Baseline utility report lists all effective rules.
+    let util = json(dir.path(), &["rule", "utility", "--task", TASK]);
+    assert_eq!(util["clauses"].as_array().unwrap().len(), 2);
+
+    // Explicit eviction threshold evicts default-0.5 rules from compiled context while leaving
+    // them visible in `mpw rule show`.
+    let compiled = json(
+        dir.path(),
+        &[
+            "context",
+            "compile",
+            "--task",
+            TASK,
+            "--eviction-threshold",
+            "0.8",
+        ],
+    );
+    let omitted = compiled["contexts"][0]["omitted"].as_array().unwrap();
+    assert!(
+        omitted.iter().any(|item| item["reason"] == "evicted"),
+        "{compiled}"
+    );
+    let shown = json(dir.path(), &["rule", "show", "--task", TASK]);
+    assert_eq!(shown["rules"].as_array().unwrap().len(), 2);
+}
