@@ -155,7 +155,7 @@ fn build(args: &mut Args, dir: &Path) -> Result<String> {
     for excluded in &set.excluded {
         text.push(format!("  excluded #{}: {}", excluded.pr, excluded.reason));
     }
-    if set.tasks.len() < 10 {
+    if limit.is_none() && set.tasks.len() < 10 {
         text.push(format!(
             "note: the pilot calls for about 10 tasks and this repository gives {}",
             set.tasks.len()
