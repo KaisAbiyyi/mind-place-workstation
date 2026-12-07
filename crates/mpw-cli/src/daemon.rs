@@ -2,7 +2,11 @@ use crate::args::{usage, Args};
 use crate::context;
 use mpw_core::{MpwError, Result};
 use mpw_daemon::client;
-use mpw_daemon::runtime::{DispatchRequest, HookEvent, HookRequest};
+use mpw_daemon::runner::{RunnerKind, SessionMode};
+use mpw_daemon::runtime::{
+    DispatchRequest, HookEvent, HookRequest, PtyCloseRequest, PtyInputRequest, PtyResizeRequest,
+    ResumeRequest,
+};
 use serde_json::Value;
 use std::fs::File;
 use std::io::Read;
@@ -11,8 +15,14 @@ use std::path::{Path, PathBuf};
 const HELP: &str = "\
 USAGE:
   mpw daemon serve --project <dir> [--bind <addr>] [--ui <dir>]
-  mpw daemon dispatch <task> --owner <name> --runner <copy-prompt|claude|codex|agy> --checks <file> [--project <dir>]
-    [--source <id>] [--lease-ms <milliseconds>]
+  mpw daemon dispatch <task> --owner <name> --runner <copy-prompt|claude|codex|agy|orca> --checks <file>
+    [--mode <headless|pty>] [--cols <n>] [--rows <n>] [--source <id>] [--lease-ms <milliseconds>] [--project <dir>]
+  mpw daemon resume <dispatch> [--prompt <text>] [--session <provider-id>] [--mode <headless|pty>]
+    [--cols <n>] [--rows <n>] [--lease-ms <milliseconds>] [--project <dir>]
+  mpw daemon pty read <dispatch> [--offset <n>] [--wait-ms <ms>] [--project <dir>]
+  mpw daemon pty input <dispatch> <text> [--project <dir>]
+  mpw daemon pty resize <dispatch> --cols <n> --rows <n> [--project <dir>]
+  mpw daemon pty close <dispatch> [--project <dir>]
   mpw daemon status [--project <dir>]
   mpw daemon stop <dispatch> [--project <dir>]
   mpw daemon hook <claude|codex> [--project <dir>] [--dispatch <id>]
@@ -42,9 +52,15 @@ pub fn run(items: &[String]) -> Result<String> {
     let result = match command.as_str() {
         "dispatch" => {
             let owner = args.require("owner")?;
-            let runner: mpw_daemon::runner::RunnerKind =
-                serde_json::from_value(Value::String(args.require("runner")?))
-                    .map_err(|_| usage("runner must be copy-prompt, claude, codex or agy"))?;
+            let runner: RunnerKind = serde_json::from_value(Value::String(args.require("runner")?))
+                .map_err(|_| usage("runner must be copy-prompt, claude, codex, agy or orca"))?;
+            let mode = match args.take("mode") {
+                Some(raw) => serde_json::from_value(Value::String(raw))
+                    .map_err(|_| usage("mode must be headless or pty"))?,
+                None => SessionMode::Headless,
+            };
+            let cols = take_u16(&mut args, "cols")?;
+            let rows = take_u16(&mut args, "rows")?;
             let checks = PathBuf::from(args.require("checks")?);
             let source = args.take("source");
             let lease_ms = args
@@ -63,9 +79,44 @@ pub fn run(items: &[String]) -> Result<String> {
                     checks,
                     lease_ms,
                     source,
+                    mode,
+                    cols,
+                    rows,
                 },
             )?
         }
+        "resume" => {
+            let prompt = args.take("prompt");
+            let provider_session_id = args.take("session");
+            let mode = args
+                .take("mode")
+                .map(|raw| {
+                    serde_json::from_value(Value::String(raw))
+                        .map_err(|_| usage("mode must be headless or pty"))
+                })
+                .transpose()?;
+            let cols = take_u16(&mut args, "cols")?;
+            let rows = take_u16(&mut args, "rows")?;
+            let lease_ms = args
+                .take_number("lease-ms")?
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| usage("--lease-ms is out of range"))?;
+            let [dispatch] = args.positionals(["dispatch"])?;
+            client::resume(
+                &project()?,
+                &ResumeRequest {
+                    dispatch,
+                    prompt,
+                    mode,
+                    provider_session_id,
+                    cols,
+                    rows,
+                    lease_ms,
+                },
+            )?
+        }
+        "pty" => run_pty(rest, &project()?)?,
         "status" => {
             args.positionals([])?;
             client::sessions(&project()?)?
@@ -77,6 +128,7 @@ pub fn run(items: &[String]) -> Result<String> {
                 &HookRequest {
                     dispatch,
                     event: HookEvent::ManualStop,
+                    provider_session_id: None,
                 },
             )?
         }
@@ -85,16 +137,18 @@ pub fn run(items: &[String]) -> Result<String> {
                 .take("dispatch")
                 .or_else(|| std::env::var("MPW_DISPATCH").ok())
                 .ok_or_else(|| usage("hook needs MPW_DISPATCH or --dispatch"))?;
-            let event = match rest.first().map(String::as_str) {
+            let (event, provider_session_id) = match rest.first().map(String::as_str) {
                 Some("claude") => {
                     args.positionals(["provider"])?;
                     let payload: Value = input(std::io::stdin().lock())?;
-                    match payload["hook_event_name"].as_str() {
+                    let event = match payload["hook_event_name"].as_str() {
                         Some("SessionStart") => HookEvent::ClaudeStart,
                         Some("Notification") => HookEvent::ClaudeWaiting,
                         Some("Stop") => HookEvent::ClaudeStop,
                         _ => return Err(usage("unsupported Claude hook event")),
-                    }
+                    };
+                    let sid = payload["session_id"].as_str().map(str::to_owned);
+                    (event, sid)
                 }
                 Some("codex") => {
                     let [_, payload] = args.positionals(["provider", "notification JSON"])?;
@@ -102,16 +156,83 @@ pub fn run(items: &[String]) -> Result<String> {
                     if value["type"] != "agent-turn-complete" {
                         return Ok("ignored unrelated Codex notification".into());
                     }
-                    HookEvent::CodexComplete
+                    let sid = value["thread-id"]
+                        .as_str()
+                        .or_else(|| value["thread_id"].as_str())
+                        .or_else(|| value["session_id"].as_str())
+                        .map(str::to_owned);
+                    (HookEvent::CodexComplete, sid)
                 }
                 _ => return Err(usage("hook provider must be claude or codex")),
             };
-            client::hook(&project()?, &HookRequest { dispatch, event })?;
+            client::hook(
+                &project()?,
+                &HookRequest {
+                    dispatch,
+                    event,
+                    provider_session_id,
+                },
+            )?;
             return Ok(String::new());
         }
         _ => return Err(usage("unknown daemon command; see mpw daemon --help")),
     };
     serde_json::to_string_pretty(&result).map_err(io_error)
+}
+
+fn run_pty(rest: &[String], project: &Path) -> Result<Value> {
+    let Some((action, tail)) = rest.split_first() else {
+        return Err(usage(
+            "pty requires a subcommand: read, input, resize, close",
+        ));
+    };
+    let mut args = Args::parse(tail)?;
+    let _ = args.take("project");
+    match action.as_str() {
+        "read" => {
+            let offset = args.take_number("offset")?.unwrap_or(0);
+            let wait_ms = args.take_number("wait-ms")?.unwrap_or(0);
+            let [dispatch] = args.positionals(["dispatch"])?;
+            client::pty_read(project, &dispatch, offset, wait_ms)
+        }
+        "input" => {
+            let [dispatch, data] = args.positionals(["dispatch", "text"])?;
+            client::pty_input(
+                project,
+                &PtyInputRequest {
+                    dispatch,
+                    data: Some(data),
+                    data_base64: None,
+                },
+            )
+        }
+        "resize" => {
+            let cols = take_u16(&mut args, "cols")?.ok_or_else(|| usage("--cols is required"))?;
+            let rows = take_u16(&mut args, "rows")?.ok_or_else(|| usage("--rows is required"))?;
+            let [dispatch] = args.positionals(["dispatch"])?;
+            client::pty_resize(
+                project,
+                &PtyResizeRequest {
+                    dispatch,
+                    cols,
+                    rows,
+                },
+            )
+        }
+        "close" => {
+            let [dispatch] = args.positionals(["dispatch"])?;
+            client::pty_close(project, &PtyCloseRequest { dispatch })
+        }
+        _ => Err(usage(
+            "unknown pty action; expected read, input, resize, or close",
+        )),
+    }
+}
+
+fn take_u16(args: &mut Args, name: &str) -> Result<Option<u16>> {
+    args.take_number(name)?
+        .map(|value| u16::try_from(value).map_err(|_| usage(format!("--{name} is out of range"))))
+        .transpose()
 }
 
 fn input<T: serde::de::DeserializeOwned>(reader: impl Read) -> Result<T> {

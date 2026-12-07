@@ -1,7 +1,11 @@
-//! Managed dispatches, their local discovery file, and persisted session state.
+//! Managed dispatches, their local discovery file, interactive PTYs, and persisted session state.
 
 use crate::process::Identity;
-use crate::runner::{self, Launch, RunnerKind};
+use crate::pty::{self, PtyHandle, PtySizeSpec};
+use crate::runner::{
+    self, extract_provider_session_id, validate_provider_session_id, Launch, ResumeLaunch,
+    RunnerKind, SessionMode,
+};
 use crate::worktree;
 use mpw_core::claims::{Clock, DispatchId, SystemClock};
 use mpw_core::compiler::{compile, CompileOptions, Role};
@@ -41,6 +45,54 @@ pub struct DispatchRequest {
     pub lease_ms: Option<i64>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub mode: SessionMode,
+    #[serde(default)]
+    pub cols: Option<u16>,
+    #[serde(default)]
+    pub rows: Option<u16>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeRequest {
+    pub dispatch: String,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub mode: Option<SessionMode>,
+    #[serde(default)]
+    pub provider_session_id: Option<String>,
+    #[serde(default)]
+    pub cols: Option<u16>,
+    #[serde(default)]
+    pub rows: Option<u16>,
+    #[serde(default)]
+    pub lease_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtyInputRequest {
+    pub dispatch: String,
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub data_base64: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtyResizeRequest {
+    pub dispatch: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtyCloseRequest {
+    pub dispatch: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,6 +127,20 @@ struct Session {
     started_at_ms: Option<i64>,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    mode: SessionMode,
+    #[serde(default)]
+    provider_session_id: Option<String>,
+    #[serde(default)]
+    resume_count: u32,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    checks: Vec<AcceptanceCheck>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -112,6 +178,8 @@ impl HookEvent {
 pub struct HookRequest {
     pub dispatch: String,
     pub event: HookEvent,
+    #[serde(default)]
+    pub provider_session_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -124,6 +192,7 @@ pub struct Runtime {
     cli: PathBuf,
     token: String,
     sessions: Mutex<BTreeMap<String, Session>>,
+    ptys: Mutex<BTreeMap<String, Arc<PtyHandle>>>,
     _lock: File,
 }
 
@@ -168,6 +237,7 @@ impl Runtime {
             cli,
             token,
             sessions: Mutex::new(sessions),
+            ptys: Mutex::new(BTreeMap::new()),
             _lock: lock,
         });
         runtime.reconcile()?;
@@ -188,13 +258,44 @@ impl Runtime {
     }
 
     pub(crate) fn sessions(&self) -> Result<Value> {
-        Ok(json!(self
-            .lock()?
-            .values()
-            .map(|session| json!({
-                "task": session.task, "runner": session.runner, "status": session.state,
-                "last_event": session.last_event, "note": session.note
-            }))
+        let sessions = self.lock()?.clone();
+        let ptys = self.lock_ptys()?;
+        Ok(json!(sessions
+            .iter()
+            .map(|(id, session)| {
+                let pty = ptys.get(id);
+                let pty_alive = pty.is_some_and(|handle| handle.is_alive());
+                let output_offset = pty.map_or_else(
+                    || pty::persisted_log_len(&self.pty_log_path(id)),
+                    |handle| handle.total_bytes(),
+                );
+                let provider_session_id = session
+                    .provider_session_id
+                    .clone()
+                    .or_else(|| pty.and_then(|handle| handle.provider_session_id()));
+                let resumable = session.runner.supports_resume()
+                    && session.state != State::Done
+                    && !session.quarantined
+                    && !pty_alive
+                    && session.process.is_none();
+                json!({
+                    "dispatch": id,
+                    "task": session.task,
+                    "runner": session.runner,
+                    "mode": session.mode,
+                    "status": session.state,
+                    "last_event": session.last_event,
+                    "note": session.note,
+                    "worktree": session.worktree,
+                    "provider_session_id": provider_session_id,
+                    "resume_count": session.resume_count,
+                    "resumable": resumable,
+                    "pty_alive": pty_alive,
+                    "output_offset": output_offset,
+                    "cols": session.cols,
+                    "rows": session.rows
+                })
+            })
             .collect::<Vec<_>>()))
     }
 
@@ -208,6 +309,19 @@ impl Runtime {
                 "source must contain 1 to 128 bytes".into(),
             ));
         }
+        if request.mode == SessionMode::Pty && !request.runner.supports_pty() {
+            return Err(MpwError::InvalidInput(
+                "copy-prompt runner does not support interactive PTY mode".into(),
+            ));
+        }
+        let pty_size = if request.mode == SessionMode::Pty {
+            Some(PtySizeSpec::validated(request.cols, request.rows)?)
+        } else {
+            if request.cols.is_some() || request.rows.is_some() {
+                let _ = PtySizeSpec::validated(request.cols, request.rows)?;
+            }
+            None
+        };
         let mut claims = ClaimStore::open_project(&self.project)?;
         self.reap_waiting(&mut claims)?;
         let program = request.runner.program()?;
@@ -242,6 +356,7 @@ impl Runtime {
             return Err(MpwError::NotClaimable("a previous daemon exited before recording the runner; verify it has stopped before clearing the quarantined session".into()));
         }
         let task_lock = self.reserve_worktree(&worktree)?;
+        let saved_checks = request.checks.clone();
         let gate = AcceptanceGate {
             worktree: worktree.clone(),
             checks: request.checks,
@@ -292,41 +407,53 @@ impl Runtime {
                 context_hash: Some(context_hash),
                 started_at_ms: None,
                 source: source.clone(),
+                mode: request.mode,
+                provider_session_id: None,
+                resume_count: 0,
+                cols: pty_size.map(|size| size.cols),
+                rows: pty_size.map(|size| size.rows),
+                owner: Some(request.owner.clone()),
+                checks: saved_checks,
             };
             self.record(id, session)?;
             let copy = if let Some(program) = program {
-                let mut child = runner::spawn(
+                let spec = runner::build_start_command(
                     request.runner,
                     &program,
+                    request.mode,
                     &Launch {
                         project: &self.project,
                         worktree: &worktree,
                         cli: &self.cli,
+                        task: &task.key,
                         dispatch: id,
                         prompt: &prompt,
                     },
                 )?;
-                if let Err(err) = self.mark_working(id, Identity::observe(child.id())) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(err);
-                }
-                Arc::clone(self).monitor(
-                    id.to_owned(),
-                    task.key.clone(),
+                self.launch_process(
+                    id,
+                    &task.key,
                     lease_ms,
-                    request.runner.provider(),
-                    child,
+                    request.runner,
+                    request.mode,
+                    pty_size,
+                    &spec,
                     task_lock,
-                );
+                )?;
                 None
             } else {
                 Some(prompt)
             };
             let warnings = self.pace_warnings(source.as_deref());
-            Ok(
-                json!({"task": task.key, "dispatch": id, "worktree": worktree, "runner": request.runner, "prompt": copy, "pace_warnings": warnings}),
-            )
+            Ok(json!({
+                "task": task.key,
+                "dispatch": id,
+                "worktree": worktree,
+                "runner": request.runner,
+                "mode": request.mode,
+                "prompt": copy,
+                "pace_warnings": warnings
+            }))
         };
         let result = setup();
         if let Err(err) = &result {
@@ -348,6 +475,323 @@ impl Runtime {
             return Err(err.clone());
         }
         result
+    }
+
+    pub(crate) fn resume(self: &Arc<Self>, request: ResumeRequest) -> Result<Value> {
+        if !valid_dispatch(&request.dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let mut claims = ClaimStore::open_project(&self.project)?;
+        self.reap_waiting(&mut claims)?;
+        let prior = self.session(&request.dispatch)?;
+        if !prior.runner.supports_resume() {
+            return Err(MpwError::InvalidInput(format!(
+                "{:?} runner does not support session resume",
+                prior.runner
+            )));
+        }
+        if prior.quarantined {
+            return Err(MpwError::NotClaimable(
+                "quarantined session cannot be resumed until cleared".into(),
+            ));
+        }
+        if prior.state == State::Done {
+            return Err(MpwError::IllegalTransition(
+                "completed session cannot be resumed".into(),
+            ));
+        }
+        if prior.process.is_some_and(Identity::is_alive)
+            || self.lock_ptys()?.contains_key(&request.dispatch)
+        {
+            return Err(MpwError::NotClaimable(
+                "session process is still running".into(),
+            ));
+        }
+        let mode = request.mode.unwrap_or(prior.mode);
+        let pty_size = if mode == SessionMode::Pty {
+            Some(PtySizeSpec::validated(
+                request.cols.or(prior.cols),
+                request.rows.or(prior.rows),
+            )?)
+        } else {
+            None
+        };
+        let provider_session_id = request
+            .provider_session_id
+            .or(prior.provider_session_id.clone());
+        if let Some(sid) = provider_session_id.as_deref() {
+            validate_provider_session_id(sid)?;
+        }
+        let program = prior
+            .runner
+            .program()?
+            .ok_or_else(|| MpwError::InvalidInput("runner has no executable".into()))?;
+        if !self.cli.is_file() {
+            return Err(MpwError::Unavailable(
+                "mpw CLI is required beside mpw-daemon or on PATH".into(),
+            ));
+        }
+        let worktree = prior.worktree.clone();
+        let task_lock = self.reserve_worktree(&worktree)?;
+        let lease_ms = request.lease_ms.unwrap_or(LEASE_MS);
+        claims.expire_leases()?;
+        let task_state = claims.state(&prior.task)?;
+        let (active_dispatch, newly_claimed) = match task_state {
+            Some(state)
+                if state.dispatch.as_ref().map(DispatchId::as_str)
+                    == Some(request.dispatch.as_str())
+                    && matches!(state.status, TaskStatus::Claimed | TaskStatus::InProgress) =>
+            {
+                claims.heartbeat(&prior.task, &DispatchId::new(&request.dispatch))?;
+                (request.dispatch.clone(), false)
+            }
+            None
+            | Some(mpw_core::claims::TaskState {
+                status: TaskStatus::Ready,
+                ..
+            }) => {
+                let mut index = SqliteStore::open_in_memory()?;
+                index.rebuild(&self.project)?;
+                let owner = prior.owner.as_deref().unwrap_or("resume");
+                let gate = AcceptanceGate {
+                    worktree: worktree.clone(),
+                    checks: prior.checks.clone(),
+                };
+                let claim =
+                    claims.claim_with_acceptance(&index, &prior.task, owner, lease_ms, &gate)?;
+                (claim.dispatch.as_str().to_owned(), true)
+            }
+            Some(_) => {
+                return Err(MpwError::NotClaimable(
+                    "task is not resumable in its current claim state".into(),
+                ));
+            }
+        };
+
+        let setup = || -> Result<Value> {
+            let runtime_dir = self.project.join(STATE_DIR);
+            worktree::ensure(&self.project, &worktree, &runtime_dir.join("empty-hooks"))?;
+            let spec = runner::build_resume_command(
+                prior.runner,
+                &program,
+                mode,
+                &ResumeLaunch {
+                    project: &self.project,
+                    worktree: &worktree,
+                    cli: &self.cli,
+                    task: &prior.task,
+                    dispatch: &active_dispatch,
+                    provider_session_id: provider_session_id.as_deref(),
+                    prompt: request.prompt.as_deref(),
+                },
+            )?;
+            let next_resume_count = prior.resume_count.saturating_add(1);
+            let mut next = prior.clone();
+            next.state = State::Starting;
+            next.last_event = "session_resume".into();
+            next.note = None;
+            next.process = None;
+            next.awaiting_identity = true;
+            next.mode = mode;
+            next.provider_session_id = provider_session_id.clone();
+            next.resume_count = next_resume_count;
+            next.cols = pty_size.map(|size| size.cols);
+            next.rows = pty_size.map(|size| size.rows);
+            self.record(&active_dispatch, next)?;
+            self.launch_process(
+                &active_dispatch,
+                &prior.task,
+                lease_ms,
+                prior.runner,
+                mode,
+                pty_size,
+                &spec,
+                task_lock,
+            )?;
+            Ok(json!({
+                "task": prior.task,
+                "dispatch": active_dispatch,
+                "resumed_from": request.dispatch,
+                "worktree": worktree,
+                "runner": prior.runner,
+                "mode": mode,
+                "provider_session_id": provider_session_id,
+                "resume_count": next_resume_count
+            }))
+        };
+        let result = setup();
+        if let Err(err) = &result {
+            if let Ok(mut session) = self.session(&active_dispatch) {
+                session.state = State::Failed;
+                session.awaiting_identity = false;
+                session.last_event = "resume_failed".into();
+                session.note = Some("resumed runner could not start".into());
+                let _ = self.record(&active_dispatch, session);
+            }
+            if newly_claimed {
+                let _ = claims.release(
+                    &prior.task,
+                    &DispatchId::new(&active_dispatch),
+                    Some("resumed dispatch could not start"),
+                );
+            }
+            return Err(err.clone());
+        }
+        result
+    }
+
+    pub(crate) fn pty_read(&self, dispatch: &str, offset: u64, wait_ms: u64) -> Result<Value> {
+        if !valid_dispatch(dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let live = self.lock_ptys()?.get(dispatch).cloned();
+        let chunk = if let Some(handle) = live {
+            handle.read(offset, wait_ms)?
+        } else {
+            let session = self.session(dispatch)?;
+            let size = PtySizeSpec {
+                cols: session.cols.unwrap_or(pty::DEFAULT_COLS),
+                rows: session.rows.unwrap_or(pty::DEFAULT_ROWS),
+            };
+            let pty_log = self.pty_log_path(dispatch);
+            let path = if pty_log.is_file() {
+                pty_log
+            } else {
+                self.project
+                    .join(STATE_DIR)
+                    .join(format!("{dispatch}.stdout.log"))
+            };
+            pty::read_persisted_log(&path, dispatch, offset, size)?
+        };
+        serde_json::to_value(chunk).map_err(unavailable)
+    }
+
+    pub(crate) fn pty_input(&self, request: PtyInputRequest) -> Result<Value> {
+        if !valid_dispatch(&request.dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let bytes = match (request.data, request.data_base64) {
+            (Some(text), None) => text.into_bytes(),
+            (None, Some(encoded)) => pty::base64_decode(&encoded)?,
+            _ => {
+                return Err(MpwError::InvalidInput(
+                    "provide exactly one of data or data_base64".into(),
+                ))
+            }
+        };
+        let handle = self
+            .lock_ptys()?
+            .get(&request.dispatch)
+            .cloned()
+            .ok_or_else(|| MpwError::StaleDispatch("no live PTY session for dispatch".into()))?;
+        handle.write_input(&bytes)?;
+        Ok(json!({
+            "dispatch": request.dispatch,
+            "written": bytes.len()
+        }))
+    }
+
+    pub(crate) fn pty_resize(&self, request: PtyResizeRequest) -> Result<Value> {
+        if !valid_dispatch(&request.dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let size = PtySizeSpec::validated(Some(request.cols), Some(request.rows))?;
+        let handle = self
+            .lock_ptys()?
+            .get(&request.dispatch)
+            .cloned()
+            .ok_or_else(|| MpwError::StaleDispatch("no live PTY session for dispatch".into()))?;
+        handle.resize(size)?;
+        let mut sessions = self.lock()?;
+        if let Some(mut session) = sessions.get(&request.dispatch).cloned() {
+            session.cols = Some(size.cols);
+            session.rows = Some(size.rows);
+            self.save_session(&mut sessions, &request.dispatch, session)?;
+        }
+        Ok(json!({
+            "dispatch": request.dispatch,
+            "cols": size.cols,
+            "rows": size.rows
+        }))
+    }
+
+    pub(crate) fn pty_close(&self, request: PtyCloseRequest) -> Result<Value> {
+        if !valid_dispatch(&request.dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let handle = self
+            .lock_ptys()?
+            .get(&request.dispatch)
+            .cloned()
+            .ok_or_else(|| MpwError::StaleDispatch("no live PTY session for dispatch".into()))?;
+        handle.kill()?;
+        Ok(json!({
+            "dispatch": request.dispatch,
+            "closed": true
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_process(
+        self: &Arc<Self>,
+        id: &str,
+        task: &str,
+        lease_ms: i64,
+        runner: RunnerKind,
+        mode: SessionMode,
+        pty_size: Option<PtySizeSpec>,
+        spec: &runner::CommandSpec,
+        task_lock: File,
+    ) -> Result<()> {
+        match mode {
+            SessionMode::Headless => {
+                let mut child = runner::spawn_headless(spec)?;
+                if let Err(err) = self.mark_working(id, Identity::observe(child.id())) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err);
+                }
+                Arc::clone(self).monitor(
+                    id.to_owned(),
+                    task.to_owned(),
+                    lease_ms,
+                    runner.provider(),
+                    child,
+                    task_lock,
+                );
+            }
+            SessionMode::Pty => {
+                let size = pty_size.unwrap_or_default();
+                let log_path = self.pty_log_path(id);
+                let initial_offset = pty::persisted_log_len(&log_path);
+                let spawned = pty::spawn(id.to_owned(), spec, size, log_path, initial_offset)?;
+                {
+                    self.lock_ptys()?
+                        .insert(id.to_owned(), Arc::clone(&spawned.handle));
+                }
+                let identity = spawned.pid.and_then(Identity::observe);
+                if let Err(err) = self.mark_working(id, identity) {
+                    let _ = spawned.handle.kill();
+                    if let Ok(mut ptys) = self.lock_ptys() {
+                        ptys.remove(id);
+                    }
+                    return Err(err);
+                }
+                Arc::clone(self).monitor_pty(
+                    id.to_owned(),
+                    task.to_owned(),
+                    lease_ms,
+                    runner.provider(),
+                    spawned,
+                    task_lock,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn pty_log_path(&self, id: &str) -> PathBuf {
+        self.project.join(STATE_DIR).join(format!("{id}.pty.log"))
     }
 
     fn reserve_worktree(&self, path: &Path) -> Result<File> {
@@ -386,6 +830,13 @@ impl Runtime {
             return Err(MpwError::ContractViolation(
                 "event does not match this runner".into(),
             ));
+        }
+        if let Some(sid) = request
+            .provider_session_id
+            .as_deref()
+            .and_then(|raw| validate_provider_session_id(raw).ok())
+        {
+            session.provider_session_id = Some(sid.to_owned());
         }
         if session.state == State::Failed {
             return Err(MpwError::StaleDispatch("session has failed".into()));
@@ -494,7 +945,10 @@ impl Runtime {
             if let Some(pipe) = pipe {
                 let log = logs.join(format!("{id}.{name}.log"));
                 let provider = (name == "stdout").then_some(provider).flatten();
-                readers.push(std::thread::spawn(move || capture(pipe, &log, provider)));
+                let scan_sid = name == "stdout";
+                readers.push(std::thread::spawn(move || {
+                    capture(pipe, &log, provider, scan_sid)
+                }));
             }
         }
         std::thread::spawn(move || {
@@ -515,17 +969,81 @@ impl Runtime {
             // The provider has exited. Drain any queued output before ingesting it.
             let finished_at_ms = SystemClock.now_ms();
             let mut usage = None;
+            let mut session_id = None;
             let deadline = Instant::now() + Duration::from_secs(2);
             for reader in readers {
                 while !reader.is_finished() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 if reader.is_finished() {
-                    usage = usage.or(reader.join().ok().flatten());
+                    if let Ok((found_usage, found_sid)) = reader.join() {
+                        usage = usage.or(found_usage);
+                        session_id = session_id.or(found_sid);
+                    }
                 }
             }
-            if let Err(err) = self.runner_exit(&id, Some(success), usage, finished_at_ms) {
+            if let Err(err) =
+                self.runner_exit(&id, Some(success), usage, session_id, finished_at_ms)
+            {
                 eprintln!("runner state could not be recorded for {id}: {err}");
+            }
+            drop(task_lock);
+        });
+    }
+
+    fn monitor_pty(
+        self: Arc<Self>,
+        id: String,
+        task: String,
+        lease_ms: i64,
+        provider: Option<Provider>,
+        mut spawned: pty::SpawnedPty,
+        task_lock: File,
+    ) {
+        std::thread::spawn(move || {
+            let cadence = heartbeat_interval(lease_ms);
+            let mut next = Instant::now();
+            let exit_status = loop {
+                match spawned.child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Err(_) => break spawned.child.wait().ok(),
+                    Ok(None) => {}
+                }
+                if Instant::now() >= next {
+                    self.renew(&task, &id);
+                    next = Instant::now() + cadence;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            let finished_at_ms = SystemClock.now_ms();
+            let exit_code = exit_status.as_ref().map(|status| status.exit_code());
+            let success = exit_status.as_ref().is_some_and(|status| status.success());
+            // Give ConPTY a brief moment to emit final bytes before closing the master handle.
+            std::thread::sleep(Duration::from_millis(50));
+            spawned.handle.close_master();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !spawned.reader.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let session_id = if spawned.reader.is_finished() {
+                spawned.reader.join().ok().flatten()
+            } else {
+                None
+            }
+            .or_else(|| spawned.handle.provider_session_id());
+            spawned.handle.mark_exited(exit_code);
+            let usage = provider.and_then(|provider| {
+                File::open(self.pty_log_path(&id))
+                    .ok()
+                    .map(|file| ledger::parse(provider, file))
+            });
+            if let Ok(mut ptys) = self.lock_ptys() {
+                ptys.remove(&id);
+            }
+            if let Err(err) =
+                self.runner_exit(&id, Some(success), usage, session_id, finished_at_ms)
+            {
+                eprintln!("PTY runner state could not be recorded for {id}: {err}");
             }
             drop(task_lock);
         });
@@ -539,7 +1057,9 @@ impl Runtime {
             session.started_at_ms = Some(SystemClock.now_ms());
             if session.state == State::Starting {
                 session.state = State::Working;
-                session.last_event = "runner_start".into();
+                if session.last_event != "session_resume" {
+                    session.last_event = "runner_start".into();
+                }
             }
             self.save_session(&mut sessions, id, session)?;
         }
@@ -577,16 +1097,17 @@ impl Runtime {
                             runtime.renew(&session.task, &id);
                             std::thread::sleep(heartbeat_interval(lease));
                         }
-                        if let Err(err) = runtime.runner_exit(&id, None, None, SystemClock.now_ms())
+                        if let Err(err) =
+                            runtime.runner_exit(&id, None, None, None, SystemClock.now_ms())
                         {
                             eprintln!("could not reconcile runner {id}: {err}");
                         }
                         drop(task_lock);
                     });
                 }
-                Some(_) => self.runner_exit(&id, None, None, SystemClock.now_ms())?,
+                Some(_) => self.runner_exit(&id, None, None, None, SystemClock.now_ms())?,
                 None if session.awaiting_identity
-                    || (session.runner.is_headless()
+                    || (session.runner.is_process_backed()
                         && (matches!(session.state, State::Starting | State::Working)
                             || (session.state == State::Waiting
                                 && session.started_at_ms.is_none()))) =>
@@ -615,7 +1136,7 @@ impl Runtime {
             if session.state != State::Waiting
                 || session.process.is_some()
                 || session.awaiting_identity
-                || (session.runner.is_headless() && session.started_at_ms.is_none())
+                || (session.runner.is_process_backed() && session.started_at_ms.is_none())
             {
                 continue;
             }
@@ -646,6 +1167,7 @@ impl Runtime {
         id: &str,
         success: Option<bool>,
         usage: Option<Usage>,
+        provider_session_id: Option<String>,
         finished_at_ms: i64,
     ) -> Result<()> {
         if let Err(err) = self.ingest_runner(id, usage, finished_at_ms) {
@@ -658,6 +1180,9 @@ impl Runtime {
             .ok_or_else(|| MpwError::StaleDispatch("unknown session".into()))?;
         session.process = None;
         session.awaiting_identity = false;
+        if let Some(sid) = provider_session_id {
+            session.provider_session_id = Some(sid);
+        }
         if session.state == State::Done {
             return self.save_session(&mut sessions, id, session);
         }
@@ -670,18 +1195,16 @@ impl Runtime {
             }
         } else {
             session.state = State::Failed;
-            session.note =
-                Some("headless runner exited unsuccessfully; see local runner output".into());
+            session.note = Some("runner exited unsuccessfully; see local runner output".into());
             let mut claims = ClaimStore::open_project(&self.project)?;
-            let _ = claims.release(
-                &session.task,
-                &DispatchId::new(id),
-                Some("headless runner failed"),
-            );
+            let _ = claims.release(&session.task, &DispatchId::new(id), Some("runner failed"));
         }
         if session.state == State::Done
             || session.state == State::Failed
-            || matches!(session.last_event.as_str(), "dispatch" | "runner_start")
+            || matches!(
+                session.last_event.as_str(),
+                "dispatch" | "runner_start" | "session_resume"
+            )
         {
             session.last_event = "runner_exit".into();
         }
@@ -763,6 +1286,12 @@ impl Runtime {
             .map_err(|_| MpwError::Unavailable("daemon session lock was poisoned".into()))
     }
 
+    fn lock_ptys(&self) -> Result<MutexGuard<'_, BTreeMap<String, Arc<PtyHandle>>>> {
+        self.ptys
+            .lock()
+            .map_err(|_| MpwError::Unavailable("daemon PTY map lock was poisoned".into()))
+    }
+
     fn session(&self, id: &str) -> Result<Session> {
         self.lock()?
             .get(id)
@@ -823,9 +1352,14 @@ pub(crate) fn valid_dispatch(id: &str) -> bool {
     id.len() == 36 && id.starts_with("dsp-") && id.as_bytes()[4..].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn capture(input: impl Read, path: &Path, provider: Option<Provider>) -> Option<Usage> {
+fn capture(
+    input: impl Read,
+    path: &Path,
+    provider: Option<Provider>,
+    scan_session_id: bool,
+) -> (Option<Usage>, Option<String>) {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true).create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -835,19 +1369,29 @@ fn capture(input: impl Read, path: &Path, provider: Option<Provider>) -> Option<
         input,
         log: options.open(path).ok(),
         remaining: OUTPUT_LIMIT as usize,
+        scan_session_id,
+        tail: String::new(),
+        session_id: None,
     };
-    if let Some(provider) = provider {
-        Some(ledger::parse(provider, input))
+    let usage = if let Some(provider) = provider {
+        Some(ledger::parse(provider, &mut input))
     } else {
         let _ = std::io::copy(&mut input, &mut std::io::sink());
         None
+    };
+    if input.scan_session_id && input.session_id.is_none() && !input.tail.is_empty() {
+        input.session_id = extract_provider_session_id(&input.tail);
     }
+    (usage, input.session_id)
 }
 
 struct Capture<R> {
     input: R,
     log: Option<File>,
     remaining: usize,
+    scan_session_id: bool,
+    tail: String,
+    session_id: Option<String>,
 }
 
 impl<R: Read> Read for Capture<R> {
@@ -860,6 +1404,24 @@ impl<R: Read> Read for Capture<R> {
             }
         }
         self.remaining -= retained;
+        if self.scan_session_id && self.session_id.is_none() && count > 0 {
+            self.tail.push_str(&String::from_utf8_lossy(&buf[..count]));
+            if self.tail.len() > 16 * 1024 {
+                let mut boundary = self.tail.len() - 8 * 1024;
+                while boundary < self.tail.len() && !self.tail.is_char_boundary(boundary) {
+                    boundary += 1;
+                }
+                self.tail.drain(..boundary);
+            }
+            while let Some(pos) = self.tail.find('\n') {
+                let line = self.tail[..pos].trim().to_owned();
+                self.tail.drain(..=pos);
+                if let Some(sid) = extract_provider_session_id(&line) {
+                    self.session_id = Some(sid);
+                    break;
+                }
+            }
+        }
         Ok(count)
     }
 }
@@ -950,6 +1512,13 @@ mod tests {
                     context_hash: None,
                     started_at_ms: None,
                     source: None,
+                    mode: SessionMode::Headless,
+                    provider_session_id: None,
+                    resume_count: 0,
+                    cols: None,
+                    rows: None,
+                    owner: None,
+                    checks: Vec::new(),
                 },
             );
         }

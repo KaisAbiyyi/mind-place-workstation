@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -12,17 +12,21 @@ fn mpw() -> Command {
     Command::new(binary)
 }
 
-fn claude_hook(event: &str, expected: i32) {
+fn claude_hook(event: &str, session_id: Option<&str>, expected: i32) {
     let mut child = mpw()
         .args(["daemon", "hook", "claude"])
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
+    let payload = match session_id {
+        Some(sid) => format!("{{\"hook_event_name\":\"{event}\",\"session_id\":\"{sid}\"}}"),
+        None => format!("{{\"hook_event_name\":\"{event}\"}}"),
+    };
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("{{\"hook_event_name\":\"{event}\"}}").as_bytes())
+        .write_all(payload.as_bytes())
         .unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(expected));
 }
@@ -36,9 +40,155 @@ fn hold_until_released() {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = std::env::var("MPW_FIXTURE_MODE").unwrap_or_default();
+
+    if mode == "pty_interactive" {
+        println!(r#"{{"type":"system","session_id":"pty-sess-9001"}}"#);
+        println!("PTY_READY");
+        let _ = std::io::stdout().flush();
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            if line.trim() == "COMPLETE" {
+                std::fs::write("greeting.txt", b"hello from mpw\n").unwrap();
+                let dispatch = std::env::var("MPW_DISPATCH").unwrap();
+                assert!(mpw()
+                    .args([
+                        "task",
+                        "done",
+                        "demo/task/greeting",
+                        "--dispatch",
+                        &dispatch,
+                        "--summary",
+                        "completed via interactive pty",
+                    ])
+                    .status()
+                    .unwrap()
+                    .success());
+                println!("PTY_DONE");
+                let _ = std::io::stdout().flush();
+                return;
+            }
+        }
+        std::process::exit(1);
+    }
+
+    if mode == "pause_then_resume" {
+        let is_claude_resume = args.first().map(String::as_str) == Some("--resume");
+        let is_codex_resume = args.first().map(String::as_str) == Some("resume")
+            || (args.first().map(String::as_str) == Some("exec")
+                && args.get(1).map(String::as_str) == Some("resume"));
+        let is_orca_run = args.first().map(String::as_str) == Some("run")
+            && args.iter().any(|arg| arg == "--worktree");
+        let is_orca_resume = args.first().map(String::as_str) == Some("resume")
+            && args.iter().any(|arg| arg == "--worktree");
+
+        if is_orca_resume {
+            assert_eq!(args.get(1).map(String::as_str), Some("orca-sid-55"));
+            std::fs::write("greeting.txt", b"hello from mpw\n").unwrap();
+            let dispatch = std::env::var("MPW_DISPATCH").unwrap();
+            assert!(mpw()
+                .args([
+                    "task",
+                    "done",
+                    "demo/task/greeting",
+                    "--dispatch",
+                    &dispatch,
+                    "--summary",
+                    "orca resumed",
+                ])
+                .status()
+                .unwrap()
+                .success());
+            println!("ORCA_RESUMED");
+            let _ = std::io::stdout().flush();
+            return;
+        }
+        if is_orca_run {
+            println!(r#"{{"session_id":"orca-sid-55"}}"#);
+            let _ = std::io::stdout().flush();
+            return;
+        }
+        if is_claude_resume {
+            assert_eq!(args.get(1).map(String::as_str), Some("claude-sid-77"));
+            std::fs::write("greeting.txt", b"hello from mpw\n").unwrap();
+            let dispatch = std::env::var("MPW_DISPATCH").unwrap();
+            assert!(mpw()
+                .args([
+                    "task",
+                    "done",
+                    "demo/task/greeting",
+                    "--dispatch",
+                    &dispatch,
+                    "--summary",
+                    "claude resumed",
+                ])
+                .status()
+                .unwrap()
+                .success());
+            claude_hook("Stop", Some("claude-sid-77"), 0);
+            println!(
+                "{}",
+                r#"{"type":"result","session_id":"claude-sid-77","num_turns":1,"usage":{"input_tokens":7,"output_tokens":5}}"#
+            );
+            let _ = std::io::stdout().flush();
+            return;
+        }
+        if is_codex_resume {
+            let sid = if args[0] == "exec" {
+                args.iter().find(|arg| arg.as_str() == "codex-tid-88")
+            } else {
+                args.get(1)
+            };
+            assert_eq!(sid.map(String::as_str), Some("codex-tid-88"));
+            std::fs::write("greeting.txt", b"hello from mpw\n").unwrap();
+            let dispatch = std::env::var("MPW_DISPATCH").unwrap();
+            assert!(mpw()
+                .args([
+                    "task",
+                    "done",
+                    "demo/task/greeting",
+                    "--dispatch",
+                    &dispatch,
+                    "--summary",
+                    "codex resumed",
+                ])
+                .status()
+                .unwrap()
+                .success());
+            assert!(mpw()
+                .args([
+                    "daemon",
+                    "hook",
+                    "codex",
+                    r#"{"type":"agent-turn-complete","thread-id":"codex-tid-88"}"#,
+                ])
+                .status()
+                .unwrap()
+                .success());
+            println!(
+                "{}",
+                r#"{"type":"turn.completed","thread_id":"codex-tid-88","usage":{"input_tokens":19,"cached_input_tokens":4,"output_tokens":6}}"#
+            );
+            let _ = std::io::stdout().flush();
+            return;
+        }
+
+        // First pass: emit provider session id and exit without finishing acceptance.
+        if args.iter().any(|arg| arg == "--settings") {
+            claude_hook("SessionStart", Some("claude-sid-77"), 0);
+            println!(r#"{{"type":"system","session_id":"claude-sid-77"}}"#);
+        } else {
+            println!(r#"{{"type":"thread.started","thread_id":"codex-tid-88"}}"#);
+        }
+        let _ = std::io::stdout().flush();
+        return;
+    }
+
     // agy and claude both take `-p`; only claude is given hook settings.
-    let print = std::env::args().nth(1).as_deref() == Some("-p");
-    let claude = print && std::env::args().any(|arg| arg == "--settings");
+    let print = args.first().map(String::as_str) == Some("-p");
+    let claude = print && args.iter().any(|arg| arg == "--settings");
     let agy = print && !claude;
     if claude {
         assert!(std::env::var_os("CLAUDECODE").is_none());
@@ -51,14 +201,13 @@ fn main() {
             std::env::var("ANTHROPIC_TEST_TOKEN").as_deref(),
             Ok("fixture-token")
         );
-        claude_hook("SessionStart", 0);
-        claude_hook("Notification", 0);
-        claude_hook("Stop", 2);
+        claude_hook("SessionStart", None, 0);
+        claude_hook("Notification", None, 0);
+        claude_hook("Stop", None, 2);
     } else if !agy {
-        assert_eq!(std::env::args().nth(1).as_deref(), Some("exec"));
+        assert_eq!(args.first().map(String::as_str), Some("exec"));
         assert!(std::env::var_os("CODEX_WINDOWS_REGISTERED_CORE").is_none());
     }
-    let mode = std::env::var("MPW_FIXTURE_MODE").unwrap_or_default();
     if mode == "quiet" {
         hold_until_released();
         return;
@@ -85,7 +234,7 @@ fn main() {
             hold_until_released();
         }
     } else if claude {
-        claude_hook("Stop", 0);
+        claude_hook("Stop", None, 0);
         println!(
             "{}",
             r#"{"type":"result","num_turns":2,"usage":{"input_tokens":11,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":7}}"#
