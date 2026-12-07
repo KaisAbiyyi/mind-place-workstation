@@ -1,4 +1,5 @@
-use mpw_conformance::{verify_all_ports, verify_store_port, AdapterBundle};
+use mpw_conformance::{verify_all_ports, verify_llm_client_port, verify_store_port, AdapterBundle};
+use mpw_core::llm::{ApiDialect, ApiKey, HttpApiLlmClient, LlmRequest, LlmResponse};
 use mpw_core::{
     ArchivePort, LlmClient, MemoryPort, MpwError, Notifier, PortHealth, PortKind, Result, Runner,
     Store,
@@ -70,6 +71,15 @@ impl LlmClient for StubLlm {
     fn health(&self) -> Result<PortHealth> {
         Ok(PortHealth::ready(PortKind::LlmClient, self.adapter_name()))
     }
+    fn complete(&self, request: &LlmRequest) -> Result<LlmResponse> {
+        Ok(LlmResponse {
+            text: format!("ok:{}", request.role.as_str()),
+            model: request.model.clone().unwrap_or_else(|| "stub-model".into()),
+            provider: self.adapter_name().into(),
+            structured: None,
+            usage: None,
+        })
+    }
 }
 
 struct FailingStore;
@@ -123,5 +133,19 @@ fn conformance_rejects_empty_adapter_name_and_unhealthy_ports() {
 fn sqlite_store_passes_the_store_port_check() {
     let store = mpw_core::SqliteStore::open_in_memory().expect("in-memory index");
     let result = verify_store_port(&store);
+    assert!(result.passed, "{}", result.message);
+}
+
+#[test]
+fn http_api_llm_client_passes_the_llm_port_check() {
+    let key = ApiKey::new("test-key").expect("valid key");
+    let client = HttpApiLlmClient::new(
+        ApiDialect::AnthropicMessages,
+        Some("https://api.anthropic.com".into()),
+        "claude-sonnet-5-5",
+        key,
+    )
+    .expect("valid http client");
+    let result = verify_llm_client_port(&client);
     assert!(result.passed, "{}", result.message);
 }

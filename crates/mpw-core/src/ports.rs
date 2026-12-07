@@ -5,6 +5,7 @@
 //! and are verified by the `mpw-conformance` test suite.
 
 use crate::error::Result;
+use crate::llm::{LlmRequest, LlmResponse};
 use serde::{Deserialize, Serialize};
 
 /// Canonical architectural port names defined by ADR-001.
@@ -98,6 +99,7 @@ pub trait Runner {
 pub trait LlmClient {
     fn adapter_name(&self) -> &'static str;
     fn health(&self) -> Result<PortHealth>;
+    fn complete(&self, request: &LlmRequest) -> Result<LlmResponse>;
 }
 
 #[cfg(test)]
