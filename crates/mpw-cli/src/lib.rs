@@ -10,6 +10,7 @@ mod ledger;
 mod loop_cmd;
 mod render;
 mod rule;
+mod skill;
 mod task;
 
 use mpw_core::{bootstrap_manifest, op_log, MpwError, Result};
@@ -41,6 +42,7 @@ COMMANDS:
   ledger <command>   Inspect or ingest per-dispatch usage
   pace <command>     Inspect weekly pace or record an override
   loop <command>     Run planner, reviewer gate, or distiller (`mpw loop --help`)
+  skill <command>    Manage project skills, skills.lock, per-task activation (`mpw skill --help`)
   guide              Show the worker contract for agents
   help               Show this help message
 ";
@@ -139,6 +141,7 @@ where
         ["daemon", ..] => daemon::run(&items[2..]),
         [group @ ("ledger" | "pace"), ..] => ledger::run(group, &items[2..]),
         ["loop", ..] => loop_cmd::run(&items[2..]),
+        ["skill", ..] => skill::run(&items[2..]),
         [cmd, ..] => Err(MpwError::InvalidInput(format!(
             "unrecognized command or arguments starting at '{cmd}'; run `mpw --help`"
         ))),

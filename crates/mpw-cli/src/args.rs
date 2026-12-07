@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub struct Args {
     words: Vec<String>,
     options: BTreeMap<String, String>,
+    flags: std::collections::BTreeSet<String>,
     pub json: bool,
     pub help: bool,
     pub print: bool,
@@ -19,6 +20,11 @@ pub fn usage(message: impl Into<String>) -> MpwError {
 impl Args {
     /// Accepts `--name value` and `--name=value`. Everything after `--` is positional.
     pub fn parse(items: &[String]) -> Result<Self> {
+        Self::parse_with_flags(items, &[])
+    }
+
+    /// Like [`Args::parse`], additionally recognizing the named boolean `--flag` options.
+    pub fn parse_with_flags(items: &[String], bool_flags: &[&str]) -> Result<Self> {
         let mut args = Self::default();
         let mut items = items.iter();
         while let Some(item) = items.next() {
@@ -32,6 +38,10 @@ impl Args {
                         args.words.push(item.clone());
                         continue;
                     };
+                    if bool_flags.contains(&option) {
+                        args.flags.insert(option.to_owned());
+                        continue;
+                    }
                     let (name, value) = match option.split_once('=') {
                         Some((name, value)) => (name, value.to_owned()),
                         None => {
@@ -49,6 +59,10 @@ impl Args {
             }
         }
         Ok(args)
+    }
+
+    pub fn take_flag(&mut self, name: &str) -> bool {
+        self.flags.remove(name)
     }
 
     pub fn take(&mut self, name: &str) -> Option<String> {
