@@ -77,7 +77,7 @@ Diterapkan crate `mpw-github` (`Mirror`, `HttpGithub`). File durable (spec, rule
 
 ## UI baca dan API baca daemon (WP11)
 
-`ui/` menampilkan halaman utama dan halaman project; keduanya hanya bicara lewat `DaemonClient` (`mount(el, client)`). Sumber datanya API baca di `mpw-daemon` (`crates/mpw-daemon/src/{board,http}.rs`), yang membangun ulang index dari op log di memori pada tiap permintaan dan menimpakan state claim lokal, seperti CLI. Listener penuh daemon (hooks, sesi, aksi tulis) tetap WP08/WP12.
+`ui/` adalah **konten** yang dipasang di dalam shell Mind Place (keputusan owner 2026-12-02, WP21): shell memegang sidebar, top bar, judul destination, pencarian global, dan tema; `ui/` hanya memegang isi di bawah judul. Layout mengikuti `docs/ui/workstation-mockup/` (lihat `MANIFEST.md`); gaya visual dari Mind Place UI2. UI hanya bicara lewat `DaemonClient`. Sumber datanya API baca di `mpw-daemon` (`crates/mpw-daemon/src/{board,http}.rs`), yang membangun ulang index dari op log di memori pada tiap permintaan dan menimpakan state claim lokal, seperti CLI. Listener penuh daemon (hooks, sesi, aksi tulis) tetap WP08/WP12.
 
 **Menjalankan.**
 
@@ -86,29 +86,57 @@ npm --prefix ui run build
 mpw-daemon serve --project <dir> --ui ui/dist [--bind 127.0.0.1:7474] [--allow-origin <origin>]
 ```
 
-Lalu buka `http://127.0.0.1:7474/`. Halaman dan API satu origin, jadi tanpa CORS. `--allow-origin` hanya untuk origin lain yang dicocokkan persis (mis. shell Tauri); tidak ada wildcard.
+Lalu buka `http://127.0.0.1:7474/`. Halaman dan API satu origin, jadi tanpa CORS. `--allow-origin` hanya untuk origin lain yang dicocokkan persis (mis. shell Tauri); tidak ada wildcard. Halaman itu memasang konten sebagai halaman sendiri (`embedded: false`, dengan header kecil).
+
+**Harness dev (WP21).** Untuk melihat konten utuh di dalam tiruan shell Mind Place (sidebar 232 px, top bar 56 px, token UI2) dan untuk memotretnya:
+
+```text
+npm --prefix ui run harness
+mpw-daemon serve --project <dir> --ui ui/dist-harness
+```
+
+Buka `http://127.0.0.1:7474/?lang=en&theme=dark`. Harness ada di `ui/host/dev/`, tidak diekspor dari paket, dan bukan bagian dari konten.
+
+**Kontrak `mount(el, client, options?)`** (ADR-001, satu-satunya pintu masuk):
+
+| Opsi | Arti |
+| --- | --- |
+| `embedded` (default `true`) | Tanpa sidebar, top bar, pencarian, tombol tema, dan judul destination. `false` menambah header kecil. |
+| `locale` (`"id"` default, `"en"`) | Bahasa semua teks, dari tabel pesan berkunci `ui/src/i18n.ts`. |
+| `messages` | Mengganti pesan per kunci dan per bahasa, supaya controller i18n Mind Place bisa memasok kata sendiri. |
+| `now`, `refreshMs` | Jam dan interval refresh (default 15 detik; `0` mematikan). |
+
+`mount` mengembalikan `{ destroy(), unmount(), setLocale(locale) }`. `destroy()` melepas listener, timer refresh, dan seluruh DOM (aman dipanggil dua kali; jawaban daemon yang datang sesudahnya tidak digambar), jadi cukup dibungkus jadi page factory UI2 `{ element, destroy }` tanpa adaptor lain.
+
+**Navigasi.** Dua tab, **Beranda** dan **Proyek** (Sesi muncul di WP12; Skills, Ledger, Pengaturan di WP yang membawa datanya; tidak ada tab placeholder). Di halaman proyek ada sub-tab **Task** dan **Rules**, lalu drill-down ke satu task. Posisi disimpan **di memori, bukan di URL**: alamat tidak pernah berubah dan tidak pernah memuat ID. Jejak di dalam konten (Proyek › nama proyek › kode task) bisa diklik, dan Escape naik satu tingkat. Fokus pindah ke judul tampilan baru saat masuk, dan kembali ke elemen yang membukanya saat naik.
 
 **Batas keamanan server.** Hanya loopback; hanya `GET`; header `Host` harus nama loopback dengan port ini (melawan DNS rebinding); permintaan dengan `Origin` selain origin sendiri atau yang diizinkan ditolak; kepala request, ukuran file, jumlah koneksi dan waktu dibatasi; file statis dari satu folder, dengan ekstensi dikenal saja, tanpa path aneh dan tanpa symlink; dispatch id tidak pernah dikirim.
 
 **Catatan.** Tiap `GET` menyapu lease yang sudah habis (`expire_leases`), jadi satu permintaan baca punya efek tulis kecil: hanya menerapkan kedaluwarsa yang sudah jatuh tempo. Itu tugas daemon (WP08 akan memindahkannya ke timer), tetapi artinya "baca saja" di sini tidak mutlak.
 
-**Endpoint.** `/health`, `/v1/home`, `/v1/projects/<id>`, `/v1/projects/<id>/lanes/<now|up_next|last_done>?offset=&limit=`.
+**Endpoint.** `/health`, `/v1/home`, `/v1/projects/<id>`, `/v1/projects/<id>/lanes/<now|up_next|last_done>?offset=&limit=`, dan (WP21) `/v1/projects/<id>/tasks/<kind>/<name>` (detail task: ringkasan, checklist dari baris `- [ ]`/`- [x]` pada body, prasyarat dan yang dibukanya beserta statusnya, lock, lingkungan, rules yang berlaku) serta `/v1/projects/<id>/rules/budget` (token per peran terhadap budget compiler WP07, target Claude, tanpa task tertentu). Semua batas di atas tetap berlaku: `GET` saja, loopback, `Host`/`Origin`, slug check, tanpa dispatch id.
 
 **Halaman utama.**
 
 - **Needs you:** pertanyaan worker yang belum dijawab, task di Review, dan task yang di-block lewat claim store; yang menunggu paling lama di atas. Usulan rule belum masuk karena belum punya status selesai; inbox penuh (notifikasi) ada di WP16.
 - **In progress:** task Claimed, In progress dan Review, dikelompokkan per project, dengan pemegang dan catatan checkpoint terakhir.
-- **Running long ("kelamaan"):** `stale_heartbeat` (tanpa tanda hidup lebih dari 2 jam), `slow_in_status` (lebih lama dari baseline tetap: Claimed 1 jam, In progress 8 jam, Review dan Blocked 24 jam) dan `review_loop` (lebih dari 2 putaran perubahan diminta). Baseline sungguhan butuh ledger (WP10); CI merah beruntun butuh mirror GitHub di daemon dan belum ada.
+- **Running long ("kelamaan"):** (sejak WP21 bukan seksi sendiri, mengikuti mockup: tag di baris task dan tag "Kelamaan" di baris proyek) `stale_heartbeat` (tanpa tanda hidup lebih dari 2 jam), `slow_in_status` (lebih lama dari baseline tetap: Claimed 1 jam, In progress 8 jam, Review dan Blocked 24 jam) dan `review_loop` (lebih dari 2 putaran perubahan diminta). Baseline sungguhan butuh ledger (WP10); CI merah beruntun butuh mirror GitHub di daemon dan belum ada.
 - **Projects:** level project = umur task aktif tertua + jumlah task selesai 7 hari; Now, Up next, dan jumlah rule yang berlaku.
 - Halaman me-refresh tiap 15 detik dan mempertahankan halaman lane yang sudah dibuka.
 
-**Halaman project.** Tiga lane (maks 5, *Load more* menambah 5 per klik) dan rule chain urut created desc, sebagai list atau graf. Graf: kolom = generasi (versi baru satu kolom setelah versi yang digantikannya), bingkai penuh = berlaku, bingkai putus-putus = sudah digantikan; list adalah padanan yang bisa dibaca pembaca layar. Fork dan task tanpa status valid dilaporkan di kepala halaman.
+**Halaman proyek.** Kepala (nama proyek, satu kalimat ringkasan), sub-tab Task dan Rules, tiga lane berurutan Last Done, Now, Up Next (maks 5 per lane, *Muat lagi* menambah 5 per klik) sebagai kartu task, dan satu kartu ringkasan rules. Fork dan task tanpa status valid dilaporkan sebagai banner. Tombol "Chat dengan agent" dan "Rencanakan dengan planner" dari mockup tidak dirender (WP12 dan WP13).
 
-**Rendering.** Teks dari log selalu masuk lewat `textContent`/`append(string)`, tidak pernah markup. Warna tidak pernah menjadi satu-satunya penanda; status dikatakan dengan kata, berat huruf, bingkai dan isi.
+**Rules.** Riwayat versi (urut created desc) sebagai daftar atau graf (toggle radio-group; graf: kolom = generasi, bingkai penuh = berlaku, putus-putus = digantikan; daftar adalah padanan untuk pembaca layar), detail versi (sebelum/sesudah, kapan ditulis; kunci rule hanya di Detail teknis), dan "Yang dibaca agent sekarang": token per peran terhadap budget compiler, sebagai `<meter>` (bukan style inline, karena CSP `style-src 'self'`).
 
-**Token visual.** `ui/src/mpw.css` memuat semua token (warna, tipe, spasi, bentuk) sebagai variabel CSS di bawah `.mpw-app`, terang dan gelap. Sumber: *Mind Place · UI/UX Ground Truth — Monochrome Knowledge OS*. Nilai yang diambil dari yang dikutip review PR #29 dari halaman itu, dan ditandai `[GT]` di CSS: latar app dan surface (`#F4F4F5` dan `#FFFFFF` terang; `#09090B` dan `#121215` gelap), teks utama (`#09090B` dan `#FAFAFA`), skala radius 5/7/10/14 px, font Inter dan JetBrains Mono (tidak dibundel; jatuh ke font sistem), dan breakpoint 1120 px dan 780 px. Token lain, yang ditandai `[own]`, masih rancangan UI ini: warna border, teks redup, hover dan fokus, skala spasi. Tidak ada shadow. File HTML prototipe pada halaman itu belum terbaca dari sesi ini, jadi token `[own]` belum diverifikasi terhadap sumbernya.
+**Detail task.** Judul, langkah status (status di luar alur, mis. Blocked, ditampilkan paling depan), "Yang harus selesai" (checklist yang sama dipakai Stop-gate), rules untuk task, dan panel Info (kepentingan, lama di status, lingkungan, prasyarat dan yang dibukanya yang bisa dibuka, resource lock, lalu Detail teknis yang tertutup berisi kunci task dan hash rules). Tombol "Kerjakan task ini" dan "Salin prompt" tidak dirender (WP12).
 
-**Belum ada.** Pemasangan di shell Tauri (`app/shell`), aksi tulis (WP12), dan pembaruan real-time selain polling.
+**Rendering.** Teks dari log selalu masuk lewat `textContent`/`append(string)`, tidak pernah markup; tidak ada `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` atau `eval` (dijaga `test/source.test.ts`). Warna tidak pernah menjadi satu-satunya penanda; status dikatakan dengan kata dan isi. Identitas teknis (kunci task, hash, kunci rule) hanya tampil di dalam "Detail teknis".
+
+**Gaya.** Bersumber dari Mind Place UI2 (keputusan 2026-12-02), pin `KaisAbiyyi/mind-place@f390e7a29ece70528fc455a4ef6f28d1248bb43b`. `ui/src/kit/tokens.css` dan `primitives.css` disalin apa adanya dengan header yang mencatat repo, path, commit, dan SHA-256 sumber (`test/css.test.ts` memeriksa isinya masih sama dengan SHA itu). Primitives yang dipakai (button, tag, list row dan card, card, segmented, banner, empty state, aside, technical details) dipindah ke `ui/src/kit/primitives.ts` di atas builder `Dom` yang sama, dengan nama class UI2 (`ui2-*`), sehingga di dalam Mind Place stylesheet host yang berlaku. Layout khusus MPW memakai prefix `mpw-` dan hanya variabel token UI2; tes CSS menolak hex, ukuran huruf di luar token, panjang mentah untuk spasi/radius, variabel yang bukan token UI2, dan aset jaringan. Tata letak menyesuaikan lebar kontainernya sendiri (container query), bukan lebar jendela, karena kontennya ditempatkan di dalam shell. Tema mengikuti `data-theme` di root atau `prefers-color-scheme`; font memakai stack token tanpa memuat dari jaringan.
+
+**Kata.** Semua teks lewat tabel pesan berkunci Indonesia (default) dan Inggris di `ui/src/i18n.ts`; plural dengan `Intl.PluralRules`, angka dan jam dengan `Intl`. Tes memastikan kedua bahasa punya kunci dan placeholder yang sama.
+
+**Belum ada.** Pemasangan di shell Mind Place (destination `workstation` dan page factory ada di repo Mind Place, bagian integrasi WP19), aksi tulis dan sesi (WP12), kuota agent (WP10), skills (WP15), dan pembaruan real-time selain polling. Alasan, penulis, dan bukti sebuah versi rule belum ada di API baca, jadi detail versi hanya menampilkan sebelum/sesudah dan waktu.
 
 ## Kartu task
 

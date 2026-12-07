@@ -2,6 +2,7 @@
 /node_modules/
 /dist/
 /ui/dist/
+/ui/dist-harness/
 /ui/node_modules/
 /app/dist/
 /app/node_modules/

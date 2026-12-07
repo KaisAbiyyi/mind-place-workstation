@@ -1,39 +1,52 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { layoutChain } from "../src/chain.ts";
-import { describeWarning, formatAge, formatDuration, plural, projectOf, statusLabel } from "../src/format.ts";
+import { codeOf, describeWarning, formatAge, formatDuration, projectOf, statusLabel } from "../src/format.ts";
+import { createTranslator } from "../src/i18n.ts";
+import { layoutChain } from "../src/screens/rules.ts";
 import { chain } from "./fixtures.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+const en = createTranslator("en");
+const id = createTranslator("id");
 
-test("durations read the way people say them", () => {
-  assert.equal(formatDuration(0), "under 1 min");
-  assert.equal(formatDuration(-5), "under 1 min");
-  assert.equal(formatDuration(5 * MIN), "5 min");
-  assert.equal(formatDuration(HOUR + 20 * MIN), "1 h 20 min");
-  assert.equal(formatDuration(10 * HOUR + 20 * MIN), "10 h");
-  assert.equal(formatDuration(3 * HOUR), "3 h");
-  assert.equal(formatDuration(24 * HOUR), "1 d");
-  assert.equal(formatDuration(50 * HOUR), "2 d 2 h");
-  assert.equal(formatAge(1_000, 1_500), "just now");
-  assert.equal(formatAge(0, 3 * HOUR), "3 h ago");
+test("durations read the way people say them, in both languages", () => {
+  assert.equal(formatDuration(en, 0), "under 1 min");
+  assert.equal(formatDuration(en, -5), "under 1 min");
+  assert.equal(formatDuration(en, 5 * MIN), "5 min");
+  assert.equal(formatDuration(en, HOUR + 20 * MIN), "1 h 20 min");
+  assert.equal(formatDuration(en, 10 * HOUR + 20 * MIN), "10 h");
+  assert.equal(formatDuration(en, 50 * HOUR), "2 d 2 h");
+  assert.equal(formatAge(en, 1_000, 1_500), "just now");
+  assert.equal(formatAge(en, 0, 3 * HOUR), "3 h ago");
+
+  assert.equal(formatDuration(id, 0), "kurang dari 1 mnt");
+  assert.equal(formatDuration(id, 5 * MIN), "5 mnt");
+  assert.equal(formatDuration(id, HOUR + 20 * MIN), "1 jam 20 mnt");
+  assert.equal(formatDuration(id, 24 * HOUR), "1 hr");
+  assert.equal(formatAge(id, 0, 3 * HOUR), "3 jam lalu");
+  assert.equal(formatAge(id, 1_000, 1_500), "baru saja");
 });
 
 test("warnings and statuses have plain words", () => {
-  assert.deepEqual(describeWarning({ code: "stale_heartbeat", duration_ms: 3 * HOUR }, "in_progress"), {
-    chip: "Quiet",
+  assert.deepEqual(describeWarning(en, { code: "stale_heartbeat", duration_ms: 3 * HOUR }, "in_progress"), {
+    tag: "Quiet",
     detail: "No sign of life for 3 h",
   });
   assert.deepEqual(
-    describeWarning({ code: "slow_in_status", duration_ms: 30 * HOUR, baseline_ms: 24 * HOUR }, "review"),
-    { chip: "Slow", detail: "1 d 6 h in review, usually under 1 d" },
+    describeWarning(en, { code: "slow_in_status", duration_ms: 30 * HOUR, baseline_ms: 24 * HOUR }, "review"),
+    { tag: "Slow", detail: "1 d 6 h in Review, usually under 1 d" },
   );
-  assert.equal(describeWarning({ code: "review_loop", count: 4 }, "review").detail, "Changes requested 4 times");
-  assert.equal(statusLabel("in_progress"), "In progress");
-  assert.equal(plural(1, "task"), "1 task");
-  assert.equal(plural(2, "task"), "2 tasks");
+  assert.equal(describeWarning(en, { code: "review_loop", count: 4 }, "review").detail, "Changes requested 4 times");
+  assert.equal(describeWarning(id, { code: "review_loop", count: 4 }, "review").detail, "Perubahan diminta 4 kali");
+  assert.equal(statusLabel(en, "in_progress"), "In Progress");
+  assert.equal(statusLabel(id, "local_gate"), "Gate lokal");
+});
+
+test("a task is known by the last part of its key, a project by the first", () => {
   assert.equal(projectOf("demo/task/a"), "demo");
+  assert.equal(codeOf("mpw/task/wp11"), "WP11");
+  assert.equal(codeOf("plain"), "PLAIN");
 });
 
 test("the graph puts each version one column after the ones it replaces", () => {

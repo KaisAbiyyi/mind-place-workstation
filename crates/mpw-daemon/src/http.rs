@@ -11,8 +11,9 @@
 //! * **Static files** come from one folder (`--ui`), by known extensions only, with no
 //!   path tricks and no symbolic links.
 //!
-//! Routes: `/health`, `/v1/home`, `/v1/projects/<id>` and
-//! `/v1/projects/<id>/lanes/<lane>?offset=&limit=`.
+//! Routes: `/health`, `/v1/home`, `/v1/projects/<id>`,
+//! `/v1/projects/<id>/lanes/<lane>?offset=&limit=`,
+//! `/v1/projects/<id>/tasks/<kind>/<name>` and `/v1/projects/<id>/rules/budget`.
 
 use crate::board::Board;
 use crate::runtime::{
@@ -583,6 +584,15 @@ fn api(shared: &Shared, request: &Request) -> std::result::Result<Value, ApiErro
             .board
             .project(id, now_ms())
             .map_err(|err| api_error(&err)),
+        ["v1", "projects", id, "tasks", kind, name] if slug(id) && slug(kind) && slug(name) => {
+            shared
+                .board
+                .task(id, &format!("{id}/{kind}/{name}"), now_ms())
+                .map_err(|err| api_error(&err))
+        }
+        ["v1", "projects", id, "rules", "budget"] if slug(id) => {
+            shared.board.rules_budget(id).map_err(|err| api_error(&err))
+        }
         ["v1", "projects", id, "lanes", lane] if slug(id) => {
             let offset = number(request, "offset", 0)?;
             let limit = number(request, "limit", 5)?.clamp(1, MAX_PAGE);

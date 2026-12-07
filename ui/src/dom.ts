@@ -11,6 +11,7 @@ export interface DomEvent {
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
   readonly button?: number;
+  readonly key?: string;
 }
 
 export interface DomNode {
@@ -20,18 +21,20 @@ export interface DomNode {
   append(...nodes: unknown[]): void;
   replaceChildren(...nodes: unknown[]): void;
   addEventListener(type: string, listener: (event: DomEvent) => void): void;
-}
-
-export interface DomWindow {
-  location: { hash: string };
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: (event: DomEvent) => void): void;
+  /** Moves keyboard focus here. */
+  focus(): void;
+  click(): unknown;
+  getAttribute(name: string): string | null;
+  /** The first descendant matching `[name="value"]`, or `null`. */
+  querySelector(selector: string): DomNode | null;
 }
 
 export interface DomDocument {
   createElement(tagName: string): DomNode;
   createElementNS(namespace: string, tagName: string): DomNode;
-  defaultView?: DomWindow | null;
+  /** The element that has keyboard focus, if it is one of ours. */
+  readonly activeElement?: DomNode | null;
 }
 
 /**
