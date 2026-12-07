@@ -4,8 +4,12 @@ use crate::args::{usage, Args};
 use crate::context::Session;
 use crate::render::{line, output};
 use crate::task::live_task;
-use mpw_core::compiler::{compile, CompileOptions, Compiled, GeneratedFile, Role, Target};
+use mpw_core::compiler::{
+    compile_with_utility, CompileOptions, Compiled, GeneratedFile, Role, Target,
+};
+use mpw_core::ledger;
 use mpw_core::materialize::{collect_assets, materialize};
+use mpw_core::utility::{score_clause_utilities, UtilityPolicy};
 use mpw_core::{MpwError, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -13,16 +17,17 @@ use std::path::PathBuf;
 
 pub const HELP: &str = "\
 USAGE: mpw context compile [--task <task>] [--role <role>] [--target <target>]
-                           [--budget <tokens>] [--out <worktree>] [--print]
-                           [--project <dir>] [--json]
+                           [--budget <tokens>] [--eviction-threshold <0..1>]
+                           [--out <worktree>] [--print] [--project <dir>] [--json]
 
-  --role      implementor (default), reviewer, planner, or all
-  --target    claude (default), codex, or all
-  --task      required unless the role is planner
-  --budget    injected tokens; defaults to 2000, 3000 and 4000 per role
-  --out       write the files into this task worktree (not the main checkout);
-              the skills and MCP servers the task asks for are copied too
-  --print     also print the compiled text
+  --role                implementor (default), reviewer, planner, or all
+  --target              claude (default), codex, or all
+  --task                required unless the role is planner
+  --budget              injected tokens; defaults to 2000, 3000 and 4000 per role
+  --eviction-threshold  evict non-pinned clauses scoring below this threshold (0.0..1.0)
+  --out                 write the files into this task worktree (not the main checkout);
+                        the skills and MCP servers the task asks for are copied too
+  --print               also print the compiled text
 
 Without --out nothing is written; the output shows the measured size per role.";
 
@@ -78,6 +83,15 @@ fn compile_command(args: &mut Args) -> Result<String> {
         "target",
     )?;
     let budget = args.take_number("budget")?.map(|value| value as usize);
+    let threshold = args
+        .take("eviction-threshold")
+        .map(|raw| {
+            raw.parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                .ok_or_else(|| usage("--eviction-threshold must be a number in 0.0..=1.0"))
+        })
+        .transpose()?;
     let out = args.take("out");
     let task = args.take("task");
     let print = args.print;
@@ -99,11 +113,21 @@ fn compile_command(args: &mut Args) -> Result<String> {
     };
     let ruleset = session.index.effective_ruleset(&project, task.as_deref())?;
     let edges = session.index.edges()?;
+    let ledger_entries = load_ledger_entries(&session.root)?;
+    let utilities = if !ledger_entries.is_empty() || threshold.is_some() {
+        let mut policy = UtilityPolicy::default();
+        if let Some(value) = threshold {
+            policy.eviction_threshold = value;
+        }
+        score_clause_utilities(&ruleset, &ledger_entries, &[], &policy)?
+    } else {
+        BTreeMap::new()
+    };
 
     let mut results: Vec<Compiled> = Vec::new();
     for role in &roles {
         for target in &targets {
-            results.push(compile(
+            results.push(compile_with_utility(
                 &ruleset,
                 task_node.as_ref(),
                 &edges,
@@ -112,6 +136,7 @@ fn compile_command(args: &mut Args) -> Result<String> {
                     target: *target,
                     budget_tokens: budget,
                 },
+                &utilities,
             )?);
         }
     }
@@ -194,6 +219,13 @@ fn compile_command(args: &mut Args) -> Result<String> {
         "materialized": written,
     });
     output(args.json, text, value)
+}
+
+fn load_ledger_entries(root: &std::path::Path) -> Result<Vec<ledger::Entry>> {
+    if !root.join(".mindplace/runtime/ledger.sqlite3").is_file() {
+        return Ok(Vec::new());
+    }
+    ledger::Store::open_project(root)?.list(10_000, None)
 }
 
 fn only_project(session: &Session) -> Result<String> {

@@ -5,14 +5,18 @@ use crate::context::Session;
 use crate::render::{block, line, output};
 use crate::task::live_task;
 use mpw_core::claims::DispatchId;
+use mpw_core::ledger;
 use mpw_core::ruleset::{EffectiveRule, RuleScope};
-use mpw_core::Result;
+use mpw_core::utility::{lint_contradictions, score_clause_utilities, LintSeverity, UtilityPolicy};
+use mpw_core::{MpwError, Result};
 use serde_json::{json, Value};
 
 pub const HELP: &str = "\
 USAGE: mpw rule <COMMAND> [--project <dir>] [--json]
 
   show [<clause-or-key>] [--task <task>] [--topic <topic>]
+  utility [--task <task>] [--topic <topic>] [--threshold <0..1>]
+  lint [--task <task>] [--topic <topic>]
   propose <rule> --task <task> --dispatch <id> --reason <why> [--clause <id>]
   proposals [--task <task>]
 
@@ -31,6 +35,8 @@ pub fn run(items: &[String]) -> Result<String> {
     }
     match command.as_str() {
         "show" => show(&mut args),
+        "utility" => utility(&mut args),
+        "lint" => lint(&mut args),
         "propose" => propose(&mut args),
         "proposals" => proposals(&mut args),
         other => Err(usage(format!(
@@ -208,6 +214,128 @@ fn show_one(
         }));
     }
     output(args.json, text, json!({ "rules": values }))
+}
+
+fn utility(args: &mut Args) -> Result<String> {
+    let session = Session::open(args)?;
+    let task = args.take("task");
+    let topic = args.take("topic");
+    let threshold = args
+        .take("threshold")
+        .map(|raw| {
+            raw.parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                .ok_or_else(|| usage("--threshold must be a number in 0.0..=1.0"))
+        })
+        .transpose()?;
+    args.positionals([])?;
+    let topic = topic_of(&session, task.as_deref(), topic)?;
+    let ruleset = session.index.effective_ruleset(&topic, task.as_deref())?;
+    let entries = if session
+        .root
+        .join(".mindplace/runtime/ledger.sqlite3")
+        .is_file()
+    {
+        ledger::Store::open_project(&session.root)?.list(10_000, None)?
+    } else {
+        Vec::new()
+    };
+    let mut policy = UtilityPolicy::default();
+    if let Some(value) = threshold {
+        policy.eviction_threshold = value;
+    }
+    let scores = score_clause_utilities(&ruleset, &entries, &[], &policy)?;
+    let mut rows: Vec<_> = scores.values().collect();
+    rows.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.clause.cmp(&b.clause))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    let mut text = vec![format!(
+        "utility ({} rules, {} ledger entries, eviction < {:.2})",
+        rows.len(),
+        entries.len(),
+        policy.eviction_threshold
+    )];
+    for row in &rows {
+        let status = if row.evict {
+            "evict"
+        } else if row.pinned {
+            "pinned"
+        } else {
+            "keep"
+        };
+        text.push(format!(
+            "  {:12} score={:.3}  citations={}  clean={}  [{}]",
+            line(&row.clause),
+            row.score,
+            row.ledger_citations,
+            row.clean_dispatches_without_citation,
+            status
+        ));
+    }
+    output(
+        args.json,
+        text,
+        json!({
+            "topic": topic,
+            "task": task,
+            "ledger_entries": entries.len(),
+            "eviction_threshold": policy.eviction_threshold,
+            "clauses": rows,
+        }),
+    )
+}
+
+fn lint(args: &mut Args) -> Result<String> {
+    let session = Session::open(args)?;
+    let task = args.take("task");
+    let topic = args.take("topic");
+    args.positionals([])?;
+    let topic = topic_of(&session, task.as_deref(), topic)?;
+    let ruleset = session.index.effective_ruleset(&topic, task.as_deref())?;
+    let chain = session.index.rule_chain(&topic, task.as_deref())?;
+    let edges = session.index.edges()?;
+    let report = lint_contradictions(&ruleset, &chain, &edges);
+    let errors = report.errors().count();
+    let warnings = report.warnings().count();
+    let mut text = vec![format!(
+        "lint ({topic}): {errors} error(s), {warnings} warning(s)"
+    )];
+    for issue in &report.issues {
+        let level = match issue.severity {
+            LintSeverity::Error => "ERROR",
+            LintSeverity::Warning => "WARN ",
+        };
+        text.push(format!(
+            "  [{level}] {:?}: {}",
+            issue.kind,
+            line(&issue.message)
+        ));
+    }
+    if report.has_errors() {
+        return Err(MpwError::ContractViolation(format!(
+            "contradiction lint found {errors} error(s): {}",
+            report
+                .errors()
+                .map(|issue| issue.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )));
+    }
+    output(
+        args.json,
+        text,
+        json!({
+            "topic": topic,
+            "task": task,
+            "errors": errors,
+            "warnings": warnings,
+            "issues": report.issues,
+        }),
+    )
 }
 
 fn propose(args: &mut Args) -> Result<String> {
