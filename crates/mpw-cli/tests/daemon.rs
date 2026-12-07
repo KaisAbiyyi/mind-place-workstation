@@ -520,3 +520,51 @@ fn claude_stop_fails_open_on_unreachable_daemon_and_stale_dispatch() {
     let _server = Server::start(&project, &[]);
     assert!(stop().contains("MPW_STALE_DISPATCH"));
 }
+
+#[test]
+fn agy_session_records_runner_exit_promptly_after_the_trailing_turn() {
+    let tools = tempfile::tempdir().unwrap();
+    let provider = provider_fixture(tools.path());
+    let project = Project::new();
+    let _server = Server::start(
+        &project,
+        &[
+            ("MPW_AGY", &provider),
+            ("MPW_FIXTURE_MODE", Path::new("trailing")),
+        ],
+    );
+    let session = project.dispatch("agy");
+    let worktree = PathBuf::from(session["worktree"].as_str().unwrap());
+    wait_for(|| worktree.join("runner-ready").is_file().then_some(()));
+
+    // agy has reported done but is still finishing its trailing turn.
+    assert_eq!(task_status(&project), "review");
+    let status = decode(run(project.root(), &["daemon", "status"]));
+    assert_eq!(status[0]["status"], "working", "{status:?}");
+    assert_eq!(status[0]["last_event"], "runner_start");
+
+    fs::write(worktree.join("runner-release"), "").unwrap();
+    let released = Instant::now();
+    let status = wait_for(|| {
+        let view = decode(run(project.root(), &["daemon", "status"]));
+        matches!(view[0]["status"].as_str(), Some("done" | "failed")).then(|| view[0].clone())
+    });
+    assert_eq!(status["status"], "done", "{status:?}");
+    assert_eq!(status["last_event"], "runner_exit");
+    assert!(
+        released.elapsed() < Duration::from_secs(5),
+        "runner_exit lagged the process exit by {:?}",
+        released.elapsed()
+    );
+
+    // No usage metadata from agy: the ledger entry exists and says so.
+    let dispatch = session["dispatch"].as_str().unwrap();
+    let entry = wait_for(|| {
+        let output = run(project.root(), &["ledger", "show", dispatch, "--json"]);
+        output.status.success().then(|| decode(output))
+    });
+    assert_eq!(entry["provider"], "agy");
+    assert_eq!(entry["usage"]["missing_usage"], true);
+    assert!(entry["usage"]["tokens"].is_null());
+    assert_eq!(task_status(&project), "review");
+}
