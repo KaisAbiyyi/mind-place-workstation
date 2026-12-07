@@ -6,6 +6,7 @@ mod args;
 mod compile;
 mod context;
 mod daemon;
+mod eval_cmd;
 mod ledger;
 mod loop_cmd;
 mod render;
@@ -42,6 +43,7 @@ COMMANDS:
   ledger <command>   Inspect or ingest per-dispatch usage
   pace <command>     Inspect weekly pace or record an override
   loop <command>     Run planner, reviewer gate, or distiller (`mpw loop --help`)
+  eval <command>     Replay merged PRs under several conditions and report (`mpw eval --help`)
   skill <command>    Manage project skills, skills.lock, per-task activation (`mpw skill --help`)
   guide              Show the worker contract for agents
   help               Show this help message
@@ -139,6 +141,7 @@ where
         }
         ["guide"] => Ok(GUIDE.trim_end().to_string()),
         ["daemon", ..] => daemon::run(&items[2..]),
+        ["eval", ..] => eval_cmd::run(&items[2..]),
         [group @ ("ledger" | "pace"), ..] => ledger::run(group, &items[2..]),
         ["loop", ..] => loop_cmd::run(&items[2..]),
         ["skill", ..] => skill::run(&items[2..]),

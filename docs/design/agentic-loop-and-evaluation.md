@@ -50,3 +50,48 @@ Model + effort dikunci, versi CLI dicatat.
 - **Reviewer berbasis kapabilitas (`mpw-core::reviewer`):** tidak memakai allow-list nama model atau angka effort di kode. Profil reviewer dimuat dari konfigurasi `.mindplace/reviewers.json` (model, surface, effort opsional, `tier` setara/di atas Sonnet 5.5 High atau di bawah, sumber `qualification` wajib, dan flag `merge_authorized`). Menambahkan model/versi/effort baru cukup menambah entri konfigurasi. Engine menegakkan receipt lengkap (model persis, exact 40-hex head SHA, checklist per butir dengan evidence, temuan P0/P1/P2, `no_commits_in_pr: true`), pemisahan `implementor ≠ reviewer` dan penulis commit, serta memisahkan kelayakan review dari wewenang merge (`merge_authorized` + CI hijau + gate lokal/owner + tidak ada owner hold).
 - **Distiller (`mpw-core::distiller`):** mengekstrak maksimal 3 kandidat lesson terstruktur dengan index evidence terverifikasi dan `deterministic_key` (`lesson:<topic>:<hash12>`). Promosi ke node CNF `rule` (baru atau `supersede` pada chain) hanya diizinkan oleh `AuthorTier::PlannerClass`.
 - **Loop penuh (`mpw-core::agent_loop` + `mpw loop`):** menjalankan `Observe → Plan → Assemble → Act → Monitor → Evaluate → Reflect` terhadap op log CNF, SQLite index, claim store, dan context compiler sehingga rule yang dipromosikan langsung aktif pada siklus berikutnya.
+
+## Harness evaluasi (WP17)
+
+Crate `mpw-eval`, perintah `mpw eval`. Semua langkah lokal dan gratis kecuali `run`, satu-satunya yang memanggil agent dan memakai kuota.
+
+```text
+mpw eval init     --dir <data> --repo <path>      # tulis experiment.json (model dan effort sengaja kosong)
+mpw eval build    --dir <data> [--limit 10]       # baca PR merged repo → taskset.json
+mpw eval validate --dir <data>                    # replay tanpa agent: test harus gagal sebelum, lulus sesudah
+mpw eval plan     --dir <data>                    # daftar trial: selesai, akan jalan, terblokir
+mpw eval run      --dir <data> --execute <nama>   # JALANKAN AGENT; bisa dilanjut, --max-trials membatasi
+mpw eval report   --dir <data> [--baseline A]     # tulis report.md dan summary.json dari data mentah
+```
+
+`run` menolak berjalan kecuali `--execute` diisi nama eksperimen yang diketik ulang. Sebelum trial pertama, model, effort, perintah agent, jumlah ulangan, dan seed split dikunci (`meta.json`) bersama keluaran `--version` tiap CLI; melanjutkan run dengan pengaturan atau versi CLI berbeda ditolak.
+
+### Set task
+
+- Satu task = satu PR merged (judul `(#N)` squash atau `Merge pull request #N`). Agent mulai dari commit induk, mendapat judul + deskripsi PR sebagai penugasan, dan test PR disembunyikan.
+- Oracle = file test yang ditambah atau diubah PR, dijalankan dari commit merge setelah agent selesai. File test ditimpa dari commit merge sebelum dinilai, sehingga agent tidak bisa lulus dengan melemahkan test. Perintah oracle diturunkan dari path (`crates/<c>/tests/<n>.rs` → `cargo test -p <c> --test <n>`, direktori dengan `package.json` → `npm test`) atau dari aturan `oracles` di `experiment.json`.
+- PR tanpa file test terpisah (test inline di file sumber tidak bisa disembunyikan), tanpa perubahan sumber, atau tanpa perintah oracle dikeluarkan dan dicatat di `taskset.json` beserta alasannya.
+- `validate` membuktikan oracle gagal di commit induk dan lulus di commit merge. Task yang tidak memenuhi dikeluarkan dari run.
+- Split train/held-out deterministik dari `sha256(seed:merge_sha)`, tidak bergantung pada hasil task; kedua sisi dijamin tidak kosong. Urutan kronologis dipakai untuk kurva belajar.
+
+### Kondisi dan urutan
+
+Kondisi didefinisikan di `experiment.json` sebagai daftar perintah (`prepare` di worktree sebelum agent, `reset` di awal tiap ulangan, `learn` setelah trial **train**, tidak pernah setelah held-out). Kondisi A memakai file aturan statis yang sudah ada di repo; B dan D memakai `mpw context compile` (D dengan budget sangat besar); C butuh hook `learn` dan `reset` yang diisi owner (model mana yang menyaring lesson lewat `mpw loop distill`, dan cara memulai ulangan tanpa lesson) sehingga template mengirimkannya terblokir, bukan menebak. Kondisi dengan `requires` atau placeholder yang belum terisi dicatat sebagai terblokir di laporan; tidak pernah ditulis sebagai hasil.
+
+Urutan: ulangan demi ulangan, train sebelum held-out, task paling lama dulu, dengan urutan kondisi berputar antar task supaya tidak ada kondisi yang selalu pertama. Prompt identik di semua kondisi; hanya berkas konteks di worktree yang berbeda (hash prompt dan konteks dicatat per trial).
+
+### Data mentah
+
+`results.jsonl` (satu baris per trial, ditambah saat selesai sehingga run bisa berhenti dan lanjut), `raw/<task>.<kondisi>.r<n>/` (prompt, output agent, log oracle), `taskset.json`, `meta.json`. Hasil `setup_error` (kegagalan harness, bukan agent) tidak masuk statistik dan dicoba ulang pada run berikutnya.
+
+### Statistik
+
+Berpasangan per task terhadap baseline, dengan data yang sama selalu menghasilkan laporan yang sama (seed bootstrap tetap):
+
+- McNemar eksak (dua sisi) pada pass/fail per task; task dianggap lulus bila lebih dari separuh ulangan lulus.
+- Wilcoxon signed-rank (eksak bila n ≤ 25 tanpa ties, selain itu aproksimasi normal dengan koreksi ties dan kontinuitas; setara `scipy.stats.wilcoxon`) pada median token dan durasi per task.
+- Bootstrap 95% persentil (10.000 resample atas task) untuk selisih rata-rata pass rate dan token.
+- Kurva belajar: pass rate per task menurut urutan merge, dengan rata-rata kumulatif.
+- Laporan juga menyebut p terkecil yang bisa dicapai Wilcoxon untuk jumlah task yang ada, supaya pilot dengan sedikit task tidak dibaca sebagai bukti.
+
+Token mencakup input, cache read, cache write, dan output; trial gagal dan timeout tetap masuk supaya kondisi yang murah karena menyerah lebih awal tidak tampak lebih baik.
