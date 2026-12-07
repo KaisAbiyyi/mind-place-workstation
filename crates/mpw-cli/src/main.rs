@@ -20,8 +20,12 @@ fn main() -> ExitCode {
                 .get(1..4)
                 .is_some_and(|command| command == ["daemon", "hook", "claude"])
             {
-                // Claude treats exit code 2 as a blocking hook.
-                ExitCode::from(2)
+                // Only a confirmed acceptance refusal may prolong a Claude turn.
+                if matches!(err, mpw_core::MpwError::AcceptancePending(_)) {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::SUCCESS
+                }
             } else {
                 ExitCode::FAILURE
             }

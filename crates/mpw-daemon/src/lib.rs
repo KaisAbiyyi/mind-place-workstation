@@ -5,6 +5,7 @@
 pub mod board;
 pub mod client;
 pub mod http;
+mod process;
 pub mod runner;
 pub mod runtime;
 mod worktree;

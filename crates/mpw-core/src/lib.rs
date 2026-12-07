@@ -14,6 +14,7 @@ pub mod compiler;
 pub mod error;
 pub mod format;
 pub mod lanes;
+pub mod ledger;
 pub mod materialize;
 pub mod op_log;
 pub mod ports;

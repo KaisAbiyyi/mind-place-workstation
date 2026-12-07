@@ -1,10 +1,12 @@
 //! Managed dispatches, their local discovery file, and persisted session state.
 
+use crate::process::Identity;
 use crate::runner::{self, Launch, RunnerKind};
 use crate::worktree;
-use mpw_core::claims::DispatchId;
+use mpw_core::claims::{Clock, DispatchId, SystemClock};
 use mpw_core::compiler::{compile, CompileOptions, Role};
 use mpw_core::lanes::TaskStatus;
+use mpw_core::ledger::{self, Provider, Usage};
 use mpw_core::materialize::materialize;
 use mpw_core::record::NodeKind;
 use mpw_core::{AcceptanceCheck, AcceptanceGate, ClaimStore, MpwError, Result, SqliteStore};
@@ -17,13 +19,14 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub(crate) const STATE_DIR: &str = ".mindplace/daemon";
 const DISCOVERY: &str = ".mindplace/daemon/endpoint.json";
 // Git metadata cannot be staged with the task changes. Discovery is intentionally
 // separate so provider hooks need neither the owner token nor access to this file.
 const OWNER_TOKEN: &str = ".git/mpw-daemon-owner-token";
-const SESSION_LIMIT: u64 = 4 * 1024 * 1024;
+const FINISHED_SESSIONS: usize = 256;
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 const LEASE_MS: i64 = 60 * 60 * 1000;
 
@@ -34,6 +37,10 @@ pub struct DispatchRequest {
     pub owner: String,
     pub runner: RunnerKind,
     pub checks: Vec<AcceptanceCheck>,
+    #[serde(default)]
+    pub lease_ms: Option<i64>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,6 +61,20 @@ struct Session {
     state: State,
     last_event: String,
     note: Option<String>,
+    #[serde(default)]
+    process: Option<Identity>,
+    #[serde(default)]
+    awaiting_identity: bool,
+    #[serde(default)]
+    updated_at_ms: i64,
+    #[serde(default)]
+    quarantined: bool,
+    #[serde(default)]
+    context_hash: Option<String>,
+    #[serde(default)]
+    started_at_ms: Option<i64>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -107,7 +128,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn open(project: &Path, cli: PathBuf, address: SocketAddr) -> Result<Self> {
+    pub(crate) fn open(project: &Path, cli: PathBuf, address: SocketAddr) -> Result<Arc<Self>> {
         let project = std::path::absolute(project).map_err(unavailable)?;
         worktree::directory(&project.join(".mindplace"))?;
         worktree::directory(&project.join(".mindplace/runtime"))?;
@@ -132,7 +153,7 @@ impl Runtime {
         worktree::directory(&state.join("empty-hooks"))?;
         let sessions_path = state.join("daemon-sessions.json");
         let sessions = match File::open(&sessions_path) {
-            Ok(file) => decode(&read_bounded(file, SESSION_LIMIT)?)?,
+            Ok(file) => serde_json::from_reader(file).map_err(unavailable)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(err) => return Err(unavailable(err)),
         };
@@ -142,14 +163,19 @@ impl Runtime {
         if project.join(".git").is_dir() {
             save(&project.join(OWNER_TOKEN), token.as_bytes())?;
         }
-        save(&project.join(DISCOVERY), &encode(&Discovery { address })?)?;
-        Ok(Self {
+        let runtime = Arc::new(Self {
             project,
             cli,
             token,
             sessions: Mutex::new(sessions),
             _lock: lock,
-        })
+        });
+        runtime.reconcile()?;
+        save(
+            &runtime.project.join(DISCOVERY),
+            &encode(&Discovery { address })?,
+        )?;
+        Ok(runtime)
     }
 
     pub(crate) fn authorize_owner(&self, token: &str) -> bool {
@@ -173,6 +199,17 @@ impl Runtime {
     }
 
     pub(crate) fn dispatch(self: &Arc<Self>, request: DispatchRequest) -> Result<Value> {
+        if request
+            .source
+            .as_ref()
+            .is_some_and(|source| source.trim().is_empty() || source.len() > 128)
+        {
+            return Err(MpwError::InvalidInput(
+                "source must contain 1 to 128 bytes".into(),
+            ));
+        }
+        let mut claims = ClaimStore::open_project(&self.project)?;
+        self.reap_waiting(&mut claims)?;
         let program = request.runner.program()?;
         if program.is_some() && !self.cli.is_file() {
             return Err(MpwError::Unavailable(
@@ -197,15 +234,28 @@ impl Runtime {
             },
         )?;
         let worktree = worktree::task_worktree(&self.project, &task.key);
+        if self
+            .lock()?
+            .values()
+            .any(|session| session.quarantined && session.worktree == worktree)
+        {
+            return Err(MpwError::NotClaimable("a previous daemon exited before recording the runner; verify it has stopped before clearing the quarantined session".into()));
+        }
         let task_lock = self.reserve_worktree(&worktree)?;
         let gate = AcceptanceGate {
             worktree: worktree.clone(),
             checks: request.checks,
         };
-        let mut claims = ClaimStore::open_project(&self.project)?;
+        let lease_ms = request.lease_ms.unwrap_or(LEASE_MS);
         let claim =
-            claims.claim_with_acceptance(&index, &task.key, &request.owner, LEASE_MS, &gate)?;
+            claims.claim_with_acceptance(&index, &task.key, &request.owner, lease_ms, &gate)?;
         let id = claim.dispatch.as_str();
+        let source = request.source.clone().or_else(|| {
+            request
+                .runner
+                .provider()
+                .map(|provider| provider.as_str().to_owned())
+        });
         let setup = || -> Result<Value> {
             let runtime = self.project.join(STATE_DIR);
             worktree::ensure(&self.project, &worktree, &runtime.join("empty-hooks"))?;
@@ -223,6 +273,7 @@ impl Runtime {
                     ));
                 }
             }
+            let context_hash = ledger::context_hash(&compiled.files, &encode(&gate.checks)?);
             let session = Session {
                 task: task.key.clone(),
                 runner: request.runner,
@@ -234,10 +285,17 @@ impl Runtime {
                 },
                 last_event: "dispatch".into(),
                 note: None,
+                process: None,
+                awaiting_identity: program.is_some(),
+                updated_at_ms: 0,
+                quarantined: false,
+                context_hash: Some(context_hash),
+                started_at_ms: None,
+                source: source.clone(),
             };
             self.record(id, session)?;
             let copy = if let Some(program) = program {
-                let child = runner::spawn(
+                let mut child = runner::spawn(
                     request.runner,
                     &program,
                     &Launch {
@@ -248,19 +306,33 @@ impl Runtime {
                         prompt: &prompt,
                     },
                 )?;
-                Arc::clone(self).monitor(id.to_owned(), child, task_lock);
+                if let Err(err) = self.mark_working(id, Identity::observe(child.id())) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err);
+                }
+                Arc::clone(self).monitor(
+                    id.to_owned(),
+                    task.key.clone(),
+                    lease_ms,
+                    request.runner.provider(),
+                    child,
+                    task_lock,
+                );
                 None
             } else {
                 Some(prompt)
             };
+            let warnings = self.pace_warnings(source.as_deref());
             Ok(
-                json!({"task": task.key, "dispatch": id, "worktree": worktree, "runner": request.runner, "prompt": copy}),
+                json!({"task": task.key, "dispatch": id, "worktree": worktree, "runner": request.runner, "prompt": copy, "pace_warnings": warnings}),
             )
         };
         let result = setup();
         if let Err(err) = &result {
             let saved = if let Ok(mut session) = self.session(id) {
                 session.state = State::Failed;
+                session.awaiting_identity = false;
                 session.last_event = "launch_failed".into();
                 session.note = Some("runner could not start".into());
                 self.record(id, session)
@@ -392,11 +464,17 @@ impl Runtime {
         checked
     }
 
-    fn monitor(self: Arc<Self>, id: String, mut child: Child, task_lock: File) {
-        if let Err(err) = self.mark_working(&id) {
-            eprintln!("runner start could not be recorded for {id}: {err}");
-        }
+    fn monitor(
+        self: Arc<Self>,
+        id: String,
+        task: String,
+        lease_ms: i64,
+        provider: Option<Provider>,
+        mut child: Child,
+        task_lock: File,
+    ) {
         let logs = self.project.join(STATE_DIR);
+        let mut readers = Vec::new();
         for (name, pipe) in [
             (
                 "stdout",
@@ -415,44 +493,177 @@ impl Runtime {
         ] {
             if let Some(pipe) = pipe {
                 let log = logs.join(format!("{id}.{name}.log"));
-                std::thread::spawn(move || capture(pipe, &log));
+                let provider = (name == "stdout").then_some(provider).flatten();
+                readers.push(std::thread::spawn(move || capture(pipe, &log, provider)));
             }
         }
         std::thread::spawn(move || {
-            let success = child.wait().is_ok_and(|exit| exit.success());
-            if let Err(err) = self.runner_exit(&id, success) {
+            let cadence = heartbeat_interval(lease_ms);
+            let mut next = Instant::now();
+            let success = loop {
+                match child.try_wait() {
+                    Ok(Some(exit)) => break exit.success(),
+                    Err(_) => break child.wait().is_ok_and(|exit| exit.success()),
+                    Ok(None) => {}
+                }
+                if Instant::now() >= next {
+                    self.renew(&task, &id);
+                    next = Instant::now() + cadence;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            // The provider has exited. Drain any queued output before ingesting it.
+            let finished_at_ms = SystemClock.now_ms();
+            let mut usage = None;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            for reader in readers {
+                while !reader.is_finished() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if reader.is_finished() {
+                    usage = usage.or(reader.join().ok().flatten());
+                }
+            }
+            if let Err(err) = self.runner_exit(&id, Some(success), usage, finished_at_ms) {
                 eprintln!("runner state could not be recorded for {id}: {err}");
             }
             drop(task_lock);
         });
     }
 
-    fn mark_working(&self, id: &str) -> Result<()> {
+    fn mark_working(&self, id: &str, identity: Option<Identity>) -> Result<()> {
         let mut sessions = self.lock()?;
-        if let Some(mut session) = sessions
-            .get(id)
-            .filter(|session| session.state == State::Starting)
-            .cloned()
-        {
-            session.state = State::Working;
-            session.last_event = "runner_start".into();
+        if let Some(mut session) = sessions.get(id).cloned() {
+            session.process = identity;
+            session.awaiting_identity = identity.is_none();
+            session.started_at_ms = Some(SystemClock.now_ms());
+            if session.state == State::Starting {
+                session.state = State::Working;
+                session.last_event = "runner_start".into();
+            }
             self.save_session(&mut sessions, id, session)?;
         }
         Ok(())
     }
 
-    fn runner_exit(&self, id: &str, success: bool) -> Result<()> {
+    fn renew(&self, task: &str, id: &str) {
+        let result = ClaimStore::open_project(&self.project)
+            .and_then(|mut claims| claims.heartbeat(task, &DispatchId::new(id)));
+        if let Err(err) = result {
+            if !matches!(
+                err,
+                MpwError::StaleDispatch(_) | MpwError::IllegalTransition(_)
+            ) {
+                eprintln!("runner heartbeat failed for {id}: {err}");
+            }
+        }
+    }
+
+    fn reconcile(self: &Arc<Self>) -> Result<()> {
+        let known = self.lock()?.clone();
+        let mut claims = ClaimStore::open_project(&self.project)?;
+        claims.expire_leases()?;
+        for (id, mut session) in known {
+            match session.process {
+                Some(process) if process.is_alive() => {
+                    let task_lock = self
+                        .reserve_worktree(&worktree::task_worktree(&self.project, &session.task))?;
+                    let lease = claims
+                        .dispatch(&DispatchId::new(&id))?
+                        .map_or(LEASE_MS, |dispatch| dispatch.ttl_ms);
+                    let runtime = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        while process.is_alive() {
+                            runtime.renew(&session.task, &id);
+                            std::thread::sleep(heartbeat_interval(lease));
+                        }
+                        if let Err(err) = runtime.runner_exit(&id, None, None, SystemClock.now_ms())
+                        {
+                            eprintln!("could not reconcile runner {id}: {err}");
+                        }
+                        drop(task_lock);
+                    });
+                }
+                Some(_) => self.runner_exit(&id, None, None, SystemClock.now_ms())?,
+                None if session.awaiting_identity
+                    || (session.runner.is_headless()
+                        && (matches!(session.state, State::Starting | State::Working)
+                            || (session.state == State::Waiting
+                                && session.started_at_ms.is_none()))) =>
+                {
+                    session.quarantined = true;
+                    session.awaiting_identity = false;
+                    session.state = State::Failed;
+                    session.last_event = "restart_unknown_process".into();
+                    session.note =
+                        Some("no runner identity was saved; the worktree is quarantined".into());
+                    self.record(&id, session)?;
+                }
+                None => {}
+            }
+        }
+        self.reap_waiting(&mut claims)
+    }
+
+    fn reap_waiting(&self, claims: &mut ClaimStore) -> Result<()> {
+        claims.expire_leases()?;
+        let mut sessions = self.lock()?;
+        let mut next = sessions.clone();
+        let now = SystemClock.now_ms();
+        let mut changed = false;
+        for (id, session) in next.iter_mut() {
+            if session.state != State::Waiting
+                || session.process.is_some()
+                || session.awaiting_identity
+                || (session.runner.is_headless() && session.started_at_ms.is_none())
+            {
+                continue;
+            }
+            let current = claims
+                .state(&session.task)?
+                .and_then(|state| state.dispatch);
+            if current.is_none_or(|dispatch| dispatch.as_str() != id) {
+                session.state = State::Failed;
+                session.last_event = "stale_dispatch".into();
+                session.updated_at_ms = now;
+                changed = true;
+            }
+        }
+        let count = next.len();
+        prune(&mut next);
+        if changed || next.len() != count {
+            save(
+                &self.project.join(STATE_DIR).join("daemon-sessions.json"),
+                &encode(&next)?,
+            )?;
+            *sessions = next;
+        }
+        Ok(())
+    }
+
+    fn runner_exit(
+        &self,
+        id: &str,
+        success: Option<bool>,
+        usage: Option<Usage>,
+        finished_at_ms: i64,
+    ) -> Result<()> {
+        if let Err(err) = self.ingest_runner(id, usage, finished_at_ms) {
+            eprintln!("ledger intake failed for {id}: {err}");
+        }
         let mut sessions = self.lock()?;
         let mut session = sessions
             .get(id)
             .cloned()
             .ok_or_else(|| MpwError::StaleDispatch("unknown session".into()))?;
+        session.process = None;
+        session.awaiting_identity = false;
         if session.state == State::Done {
-            return Ok(());
+            return self.save_session(&mut sessions, id, session);
         }
-        if success {
+        if success != Some(false) {
             if let Err(err) = self.stop(id, &mut session) {
-                if !matches!(err, MpwError::AcceptancePending(_)) {
+                if success.is_none() || !matches!(err, MpwError::AcceptancePending(_)) {
                     session.state = State::Failed;
                     session.note = Some(err.to_string());
                 }
@@ -477,6 +688,75 @@ impl Runtime {
         self.save_session(&mut sessions, id, session)
     }
 
+    fn ingest_runner(&self, id: &str, usage: Option<Usage>, finished_at_ms: i64) -> Result<()> {
+        let session = self.session(id)?;
+        let Some(provider) = session.runner.provider() else {
+            return Ok(());
+        };
+        let claims = ClaimStore::open_project(&self.project)?;
+        let Some(dispatch) = claims.dispatch(&DispatchId::new(id))? else {
+            return Ok(());
+        };
+        let started_at_ms = session.started_at_ms.unwrap_or(dispatch.claimed_at_ms);
+        let finished_at_ms = finished_at_ms.max(started_at_ms);
+        let usage = usage.unwrap_or_else(|| {
+            File::open(
+                self.project
+                    .join(STATE_DIR)
+                    .join(format!("{id}.stdout.log")),
+            )
+            .map_or_else(|_| Usage::default(), |file| ledger::parse(provider, file))
+        });
+        let estimated_cost_usd = ledger::Config::load(&self.project)
+            .unwrap_or_default()
+            .cost(provider, &usage);
+        let rework_count = claims
+            .events(&session.task)?
+            .into_iter()
+            .filter(|event| {
+                event.dispatch.as_ref() == Some(&dispatch.dispatch)
+                    && event.transition == mpw_core::status::Transition::Rework
+            })
+            .count() as u32;
+        ledger::Store::open_project(&self.project)?.ingest(
+            &ledger::Entry {
+                dispatch_id: id.to_owned(),
+                task_id: session.task,
+                provider,
+                source: session.source.unwrap_or_else(|| provider.as_str().into()),
+                role: Role::Implementor.as_str().into(),
+                started_at_ms,
+                finished_at_ms,
+                duration_ms: finished_at_ms.saturating_sub(started_at_ms) as u64,
+                context_hash: session.context_hash,
+                usage,
+                estimated_cost_usd,
+                review: ledger::ReviewMetrics {
+                    rework_count,
+                    ..Default::default()
+                },
+            },
+            false,
+        )
+    }
+
+    fn pace_warnings(&self, source: Option<&str>) -> Vec<ledger::Pace> {
+        let Some(source) = source else {
+            return Vec::new();
+        };
+        let result = ledger::Config::load(&self.project).and_then(|config| {
+            if config.quotas.is_empty() {
+                return Ok(Vec::new());
+            }
+            ledger::Store::open_project(&self.project)?.pace(&config, SystemClock.now_ms())
+        });
+        result
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pace| pace.source == source && matches!(pace.level, "red" | "yellow"))
+            .collect()
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<String, Session>>> {
         self.sessions
             .lock()
@@ -499,10 +779,15 @@ impl Runtime {
         &self,
         sessions: &mut BTreeMap<String, Session>,
         id: &str,
-        session: Session,
+        mut session: Session,
     ) -> Result<()> {
         let mut next = sessions.clone();
+        session.updated_at_ms = SystemClock.now_ms();
+        if let Some(note) = &mut session.note {
+            *note = note.chars().take(512).collect();
+        }
         next.insert(id.to_owned(), session);
+        prune(&mut next);
         save(
             &self.project.join(STATE_DIR).join("daemon-sessions.json"),
             &encode(&next)?,
@@ -512,11 +797,33 @@ impl Runtime {
     }
 }
 
+fn heartbeat_interval(lease_ms: i64) -> Duration {
+    Duration::from_millis((lease_ms / 3).clamp(100, 5_000) as u64)
+}
+
+fn prune(sessions: &mut BTreeMap<String, Session>) {
+    let mut finished: Vec<_> = sessions
+        .iter()
+        .filter(|(_, session)| {
+            session.process.is_none()
+                && !session.awaiting_identity
+                && !session.quarantined
+                && matches!(session.state, State::Done | State::Failed)
+        })
+        .map(|(id, session)| (session.updated_at_ms, id.clone()))
+        .collect();
+    finished.sort_unstable();
+    let remove = finished.len().saturating_sub(FINISHED_SESSIONS);
+    for (_, id) in finished.into_iter().take(remove) {
+        sessions.remove(&id);
+    }
+}
+
 pub(crate) fn valid_dispatch(id: &str) -> bool {
     id.len() == 36 && id.starts_with("dsp-") && id.as_bytes()[4..].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn capture(mut input: impl Read, path: &Path) {
+fn capture(input: impl Read, path: &Path, provider: Option<Provider>) -> Option<Usage> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -524,10 +831,37 @@ fn capture(mut input: impl Read, path: &Path) {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    if let Ok(mut output) = options.open(path) {
-        let _ = std::io::copy(&mut input.by_ref().take(OUTPUT_LIMIT), &mut output);
+    let mut input = Capture {
+        input,
+        log: options.open(path).ok(),
+        remaining: OUTPUT_LIMIT as usize,
+    };
+    if let Some(provider) = provider {
+        Some(ledger::parse(provider, input))
+    } else {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        None
     }
-    let _ = std::io::copy(&mut input, &mut std::io::sink());
+}
+
+struct Capture<R> {
+    input: R,
+    log: Option<File>,
+    remaining: usize,
+}
+
+impl<R: Read> Read for Capture<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.input.read(buf)?;
+        let retained = count.min(self.remaining);
+        if let Some(log) = &mut self.log {
+            if log.write_all(&buf[..retained]).is_err() {
+                self.log = None;
+            }
+        }
+        self.remaining -= retained;
+        Ok(count)
+    }
 }
 
 pub(crate) fn unavailable(err: impl std::fmt::Display) -> MpwError {
@@ -557,11 +891,6 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> 
 }
 
 fn save(path: &Path, bytes: &[u8]) -> Result<()> {
-    if bytes.len() as u64 > SESSION_LIMIT {
-        return Err(MpwError::Unavailable(
-            "daemon state exceeds its size limit".into(),
-        ));
-    }
     let dir = path.parent().expect("runtime file has a parent");
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(unavailable)?;
     file.write_all(bytes).map_err(unavailable)?;
@@ -595,4 +924,50 @@ pub(crate) fn owner_token(project: &Path) -> Result<String> {
         ));
     }
     Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning_keeps_recent_history_and_sessions_that_still_own_worktrees() {
+        let mut sessions = BTreeMap::new();
+        for n in 0..(FINISHED_SESSIONS * 2) {
+            sessions.insert(
+                format!("finished-{n}"),
+                Session {
+                    task: "test/task".into(),
+                    runner: RunnerKind::CopyPrompt,
+                    worktree: PathBuf::from("worktree"),
+                    state: State::Done,
+                    last_event: "copy-prompt:stop".into(),
+                    note: None,
+                    process: None,
+                    awaiting_identity: false,
+                    updated_at_ms: n as i64,
+                    quarantined: false,
+                    context_hash: None,
+                    started_at_ms: None,
+                    source: None,
+                },
+            );
+        }
+        let mut session = sessions["finished-0"].clone();
+        session.quarantined = true;
+        sessions.insert("quarantined".into(), session.clone());
+        session.quarantined = false;
+        session.awaiting_identity = true;
+        sessions.insert("starting".into(), session.clone());
+        session.awaiting_identity = false;
+        session.state = State::Waiting;
+        sessions.insert("waiting".into(), session);
+        prune(&mut sessions);
+        assert_eq!(sessions.len(), FINISHED_SESSIONS + 3);
+        assert!(!sessions.contains_key("finished-0"));
+        assert!(sessions.contains_key(&format!("finished-{FINISHED_SESSIONS}")));
+        for id in ["quarantined", "starting", "waiting"] {
+            assert!(sessions.contains_key(id));
+        }
+    }
 }

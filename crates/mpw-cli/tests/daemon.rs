@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 const TASK: &str = "demo/task/greeting";
 const SAMPLE: &str = include_str!("fixtures/sample-task.jsonl");
 const MPW: &str = env!("CARGO_BIN_EXE_mpw");
+const TEST_LEASE_MS: u64 = 5_000;
 
 struct Project {
     dir: tempfile::TempDir,
@@ -148,7 +149,14 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 fn cli(root: &Path) -> Command {
-    let mut command = Command::new(MPW);
+    let binary = if Path::new(MPW).is_file() {
+        PathBuf::from(MPW)
+    } else {
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name(format!("mpw{}", std::env::consts::EXE_SUFFIX))
+    };
+    let mut command = Command::new(binary);
     command
         .current_dir(root)
         .env_remove("MPW_PROJECT")
@@ -245,6 +253,42 @@ fn copy_prompt_gates_worker_done_and_persists_across_daemon_restart() {
     assert_eq!(out["status"], "done");
     let state = decode(run(project.root(), &["task", "show", TASK, "--json"]));
     assert_eq!(state["status"], "review");
+    let transcript = project.root().join("manual.json");
+    fs::write(
+        &transcript,
+        r#"{"type":"result","num_turns":2,"total_cost_usd":0.01,"usage":{"input_tokens":55,"output_tokens":13}}"#,
+    ).unwrap();
+    let review = project.root().join("review.json");
+    fs::write(
+        &review,
+        r#"{"review_findings_by_clause":{"C1":1},"first_pass_ci":true}"#,
+    )
+    .unwrap();
+    let entry = decode(run(
+        project.root(),
+        &[
+            "ledger",
+            "ingest",
+            dispatch,
+            "--file",
+            transcript.to_str().unwrap(),
+            "--review",
+            review.to_str().unwrap(),
+            "--provider",
+            "claude",
+            "--source",
+            "claude-a",
+            "--json",
+        ],
+    ));
+    assert_eq!(entry["usage"]["tokens"]["input_tokens"], 55);
+    assert_eq!(entry["review"]["first_pass_ci"], true);
+    let stats = decode(run(
+        project.root(),
+        &["ledger", "stats", "--source", "claude-a", "--json"],
+    ));
+    assert_eq!(stats["dispatches"], 1);
+    assert_eq!(stats["known_cost_usd"], 0.01);
     drop(server);
 
     let restarted = Server::start(&project, &[]);
@@ -254,47 +298,50 @@ fn copy_prompt_gates_worker_done_and_persists_across_daemon_restart() {
     assert!(restarted.addr.ip().is_loopback());
 }
 
-#[cfg(unix)]
+fn provider_fixture(dir: &Path) -> PathBuf {
+    if let Some(prebuilt) = std::env::var_os("MPW_TEST_PROVIDER") {
+        return PathBuf::from(prebuilt);
+    }
+    let path = dir.join(format!("fixture-provider{}", std::env::consts::EXE_SUFFIX));
+    let source = dir.join("daemon_provider.rs");
+    fs::write(&source, include_str!("fixtures/daemon-provider.rs")).unwrap();
+    let output = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition", "2021", "-o"])
+        .arg(&path)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    path
+}
+
 #[test]
 fn headless_adapters_drive_hook_status_and_claude_stop_blocks_early_finish() {
-    use std::os::unix::fs::PermissionsExt;
-
     let tools = tempfile::tempdir().unwrap();
-    let provider = tools.path().join("provider");
-    fs::write(&provider, r#"#!/bin/sh
-set -eu
-if [ "$1" = '-p' ]; then
-    printf '%s' '{"hook_event_name":"SessionStart"}' | mpw daemon hook claude
-    printf '%s' '{"hook_event_name":"Notification","notification_type":"permission_prompt"}' | mpw daemon hook claude
-    code=0
-    printf '%s' '{"hook_event_name":"Stop"}' | mpw daemon hook claude || code=$?
-    [ "$code" -eq 2 ]
-else
-    [ "$1" = 'exec' ] && [ "$2" = '--json' ]
-    [ -z "${CODEX_WINDOWS_REGISTERED_CORE:-}" ]
-fi
-printf 'hello from mpw\n' > greeting.txt
-mpw task done demo/task/greeting --dispatch "$MPW_DISPATCH" --summary 'controlled test output'
-if [ "$1" = '-p' ]; then
-    printf '%s' '{"hook_event_name":"Stop"}' | mpw daemon hook claude
-elif [ "$(basename "$0")" != delayed ]; then
-    mpw daemon hook codex '{"type":"agent-turn-complete"}'
-fi
-"#).unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
-    let delayed = tools.path().join("delayed");
-    fs::copy(&provider, &delayed).unwrap();
-    for (runner, env, event, executable) in [
-        ("claude", "MPW_CLAUDE", "claude:Stop", &provider),
-        ("codex", "MPW_CODEX", "codex:agent-turn-complete", &provider),
-        ("codex", "MPW_CODEX", "runner_exit", &delayed),
+    let provider = provider_fixture(tools.path());
+    for (runner, env, event, mode, input, cached) in [
+        ("claude", "MPW_CLAUDE", "claude:Stop", "normal", 11, 3),
+        (
+            "codex",
+            "MPW_CODEX",
+            "codex:agent-turn-complete",
+            "normal",
+            31,
+            18,
+        ),
+        ("codex", "MPW_CODEX", "runner_exit", "delayed", 31, 18),
     ] {
         let project = Project::new();
         let _server = Server::start(
             &project,
             &[
-                (env, executable),
+                (env, &provider),
+                ("MPW_FIXTURE_MODE", Path::new(mode)),
                 ("CODEX_WINDOWS_REGISTERED_CORE", Path::new("parent-only")),
+                ("CLAUDECODE", Path::new("parent-only")),
+                ("CLAUDE_CODE_TEST_SESSION", Path::new("parent-only")),
+                ("CLAUDE_CODE_OAUTH_TOKEN", Path::new("fixture-auth")),
+                ("ANTHROPIC_TEST_TOKEN", Path::new("fixture-token")),
             ],
         );
         let session = project.dispatch(runner);
@@ -305,8 +352,14 @@ fi
         });
         assert_eq!(status["status"], "done", "{status:?}");
         assert_eq!(status["last_event"], event);
+        let dispatch = session["dispatch"].as_str().unwrap();
+        let entry = wait_for(|| {
+            let output = run(project.root(), &["ledger", "show", dispatch, "--json"]);
+            output.status.success().then(|| decode(output))
+        });
+        assert_eq!(entry["usage"]["tokens"]["input_tokens"], input);
+        assert_eq!(entry["usage"]["tokens"]["cached_tokens"], cached);
         if event == "runner_exit" {
-            let dispatch = session["dispatch"].as_str().unwrap();
             let hook = run(
                 project.root(),
                 &[
@@ -323,4 +376,147 @@ fi
             assert_eq!(status[0]["last_event"], "codex:agent-turn-complete");
         }
     }
+}
+
+fn quiet_dispatch(project: &Project) -> PathBuf {
+    let result = decode(run(
+        project.root(),
+        &[
+            "daemon",
+            "dispatch",
+            TASK,
+            "--owner",
+            "MPW test",
+            "--runner",
+            "codex",
+            "--checks",
+            project.checks.to_str().unwrap(),
+            "--lease-ms",
+            &TEST_LEASE_MS.to_string(),
+        ],
+    ));
+    let worktree = PathBuf::from(result["worktree"].as_str().unwrap());
+    wait_for(|| worktree.join("runner-ready").is_file().then_some(()));
+    worktree
+}
+
+fn task_status(project: &Project) -> String {
+    decode(run(project.root(), &["task", "show", TASK, "--json"]))["status"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn daemon_renews_a_quiet_runner_until_it_exits() {
+    let tools = tempfile::tempdir().unwrap();
+    let provider = provider_fixture(tools.path());
+    let project = Project::new();
+    let _server = Server::start(
+        &project,
+        &[
+            ("MPW_CODEX", &provider),
+            ("MPW_FIXTURE_MODE", Path::new("quiet")),
+        ],
+    );
+    let worktree = quiet_dispatch(&project);
+    std::thread::sleep(Duration::from_millis(TEST_LEASE_MS + 400));
+    let status = task_status(&project);
+    assert!(
+        matches!(status.as_str(), "claimed" | "in_progress"),
+        "{status}"
+    );
+    fs::write(worktree.join("runner-release"), "").unwrap();
+    wait_for(|| (task_status(&project) == "ready").then_some(()));
+}
+
+#[test]
+fn daemon_restart_keeps_a_surviving_worktree_reserved_after_lease_expiry() {
+    let tools = tempfile::tempdir().unwrap();
+    let provider = provider_fixture(tools.path());
+    let project = Project::new();
+    let old = Server::start(
+        &project,
+        &[
+            ("MPW_CODEX", &provider),
+            ("MPW_FIXTURE_MODE", Path::new("quiet")),
+        ],
+    );
+    let worktree = quiet_dispatch(&project);
+    drop(old);
+    std::thread::sleep(Duration::from_millis(TEST_LEASE_MS + 400));
+
+    let _server = Server::start(&project, &[]);
+    assert_eq!(task_status(&project), "ready");
+    let second = run(
+        project.root(),
+        &[
+            "daemon",
+            "dispatch",
+            TASK,
+            "--owner",
+            "another actor",
+            "--runner",
+            "copy-prompt",
+            "--checks",
+            project.checks.to_str().unwrap(),
+        ],
+    );
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("MPW_NOT_CLAIMABLE"));
+
+    fs::write(worktree.join("runner-release"), "").unwrap();
+    wait_for(|| {
+        let view = decode(run(project.root(), &["daemon", "status"]));
+        (view[0]["status"] == "failed").then_some(())
+    });
+    let next = wait_for(|| {
+        let output = run(
+            project.root(),
+            &[
+                "daemon",
+                "dispatch",
+                TASK,
+                "--owner",
+                "next actor",
+                "--runner",
+                "copy-prompt",
+                "--checks",
+                project.checks.to_str().unwrap(),
+            ],
+        );
+        output.status.success().then(|| decode(output))
+    });
+    assert_eq!(next["worktree"], worktree.to_str().unwrap());
+}
+
+#[test]
+fn claude_stop_fails_open_on_unreachable_daemon_and_stale_dispatch() {
+    let project = Project::new();
+    let stop = || {
+        let mut child = cli(project.root())
+            .args([
+                "daemon",
+                "hook",
+                "claude",
+                "--dispatch",
+                "dsp-00112233445566778899aabbccddeeff",
+            ])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"hook_event_name":"Stop"}"#)
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(stop().contains("MPW_UNAVAILABLE"));
+    let _server = Server::start(&project, &[]);
+    assert!(stop().contains("MPW_STALE_DISPATCH"));
 }

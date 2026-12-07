@@ -24,7 +24,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:7474";
 const MAX_HEAD_BYTES: usize = 8 * 1024;
@@ -32,6 +32,80 @@ pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct RequestIo {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl RequestIo {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        let time = self.deadline.saturating_duration_since(Instant::now());
+        if time.is_zero() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request deadline elapsed",
+            ))
+        } else {
+            Ok(time)
+        }
+    }
+}
+
+impl Read for RequestIo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for RequestIo {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trickled_bytes_do_not_extend_the_connection_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        sender.write_all(b"G").unwrap();
+        let writer = std::thread::spawn(move || {
+            for byte in b"ET /health HTTP/1.1\r\n\r\n" {
+                std::thread::sleep(Duration::from_millis(35));
+                if sender.write_all(&[*byte]).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut stream = RequestIo {
+            stream,
+            deadline: Instant::now() + Duration::from_millis(200),
+        };
+        let mut request = [0; b"GET /health HTTP/1.1\r\n\r\n".len()];
+        let error = stream.read_exact(&mut request).unwrap_err();
+        assert_eq!(request[0], b'G');
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+        drop(stream);
+        writer.join().unwrap();
+    }
+}
 const MAX_PAGE: usize = 100;
 
 /// What to serve and where.
@@ -89,7 +163,7 @@ impl Server {
             .local_addr()
             .map_err(|err| MpwError::Unavailable(err.to_string()))?;
         let runtime = cli
-            .map(|cli| Runtime::open(&config.project, cli, address).map(Arc::new))
+            .map(|cli| Runtime::open(&config.project, cli, address))
             .transpose()?;
         Ok(Self {
             listener,
@@ -119,7 +193,11 @@ impl Server {
     pub fn run(self) -> ! {
         let active = Arc::new(AtomicUsize::new(0));
         for stream in self.listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
+            let Ok(stream) = stream else { continue };
+            let mut stream = RequestIo {
+                stream,
+                deadline: Instant::now() + IO_TIMEOUT,
+            };
             if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 active.fetch_sub(1, Ordering::SeqCst);
                 let _ = respond(&mut stream, 503, "text/plain", b"busy", &[]);
@@ -128,8 +206,6 @@ impl Server {
             let shared = Arc::clone(&self.shared);
             let active = Arc::clone(&active);
             std::thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 let _ = handle(&shared, &mut stream);
                 active.fetch_sub(1, Ordering::SeqCst);
             });
@@ -154,7 +230,7 @@ enum Parsed {
     Bad(u16, &'static str),
 }
 
-fn read_request(stream: &mut TcpStream) -> std::io::Result<Parsed> {
+fn read_request(stream: &mut RequestIo) -> std::io::Result<Parsed> {
     let mut head = Vec::new();
     let mut buffer = [0u8; 1024];
     let delimiter = loop {
@@ -272,7 +348,7 @@ fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-fn handle(shared: &Shared, stream: &mut TcpStream) -> std::io::Result<()> {
+fn handle(shared: &Shared, stream: &mut RequestIo) -> std::io::Result<()> {
     let request = match read_request(stream)? {
         Parsed::Ok(request) => request,
         Parsed::Bad(status, message) => {
@@ -337,7 +413,7 @@ type ApiError = (u16, &'static str, String);
 fn mutate(
     runtime: &Arc<Runtime>,
     request: &Request,
-    stream: &mut TcpStream,
+    stream: &mut RequestIo,
 ) -> std::io::Result<()> {
     if request.origin.is_some() {
         return json_error(
@@ -493,7 +569,7 @@ fn content_type(path: &Path) -> Option<&'static str> {
 }
 
 fn serve_file(
-    stream: &mut TcpStream,
+    stream: &mut RequestIo,
     dir: &Path,
     path: &str,
     extra: &[(&str, &str)],
@@ -504,7 +580,7 @@ fn serve_file(
         &path[1..]
     };
     let missing =
-        |stream: &mut TcpStream| json_error(stream, 404, "MPW_INVALID_INPUT", "not found", extra);
+        |stream: &mut RequestIo| json_error(stream, 404, "MPW_INVALID_INPUT", "not found", extra);
     let parts: Vec<&str> = relative.split('/').collect();
     if parts
         .iter()
@@ -540,7 +616,7 @@ fn serve_file(
 }
 
 fn json_error(
-    stream: &mut TcpStream,
+    stream: &mut RequestIo,
     status: u16,
     code: &str,
     message: &str,
@@ -551,7 +627,7 @@ fn json_error(
 }
 
 fn respond(
-    stream: &mut TcpStream,
+    stream: &mut RequestIo,
     status: u16,
     kind: &str,
     body: &[u8],

@@ -6,6 +6,7 @@ mod args;
 mod compile;
 mod context;
 mod daemon;
+mod ledger;
 mod render;
 mod rule;
 mod task;
@@ -36,6 +37,8 @@ COMMANDS:
                      Ask a person a question (same as `mpw task ask`)
   context compile    Compile rules and a task into agent context (`mpw context --help`)
   daemon <command>   Run or call the local daemon (`mpw daemon --help`)
+  ledger <command>   Inspect or ingest per-dispatch usage
+  pace <command>     Inspect weekly pace or record an override
   guide              Show the worker contract for agents
   help               Show this help message
 ";
@@ -132,6 +135,7 @@ where
         }
         ["guide"] => Ok(GUIDE.trim_end().to_string()),
         ["daemon", ..] => daemon::run(&items[2..]),
+        [group @ ("ledger" | "pace"), ..] => ledger::run(group, &items[2..]),
         [cmd, ..] => Err(MpwError::InvalidInput(format!(
             "unrecognized command or arguments starting at '{cmd}'; run `mpw --help`"
         ))),
