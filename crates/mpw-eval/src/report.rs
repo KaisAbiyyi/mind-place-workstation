@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn markdown_is_deterministic_and_lists_blocked_conditions() {
         let (experiment, set, results) = fixture();
-        let blocked = BTreeMap::from([("C".to_owned(), "waiting for MPW-WP14".to_owned())]);
+        let blocked = BTreeMap::from([("C".to_owned(), "waiting for MPW-WPX".to_owned())]);
         let build_text = || {
             render(&build(&Inputs {
                 experiment: &experiment,

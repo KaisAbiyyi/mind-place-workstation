@@ -106,3 +106,28 @@ memakai sandbox workspace-write dengan akses tulis tambahan ke
 `.mindplace/runtime/` untuk database worker WP06. Berkas kontrol daemon
 berada di direktori lain. Token lokal membatasi klien HTTP dan tidak mengisolasi
 proses yang sudah berjalan dengan akses berkas akun OS yang sama.
+
+## Sesi PTY interaktif, resume dan adapter Orca (WP09)
+
+Runner proses (`claude`, `codex`, `agy`, `orca`) dapat dijalankan dalam mode
+interaktif `--mode pty` (ConPTY di Windows, POSIX PTY di Unix melalui
+`portable-pty`). Daemon memegang master PTY, ring buffer scrollback (512 KiB)
+dan log `.mindplace/daemon/<dispatch>.pty.log` (maks 1 MiB) di thread latar,
+sehingga klien UI/CLI dapat membaca, memutus koneksi (menutup UI), lalu
+menyambung kembali tanpa membunuh proses agent.
+
+| Endpoint / Perintah | Fungsi |
+| --- | --- |
+| `mpw daemon dispatch ... --mode pty [--cols N] [--rows N]` | Menjalankan sesi interaktif di PTY milik daemon |
+| `GET /v1/pty/<dispatch>?offset=<n>&wait_ms=<ms>` (`mpw daemon pty read`) | Membaca output PTY (live atau log tersimpan setelah keluar) |
+| `POST /v1/pty/input` (`mpw daemon pty input <dispatch> <teks>`) | Mengirim input interaktif ke PTY aktif |
+| `POST /v1/pty/resize` (`mpw daemon pty resize <dispatch> --cols N --rows N`) | Mengubah ukuran terminal PTY |
+| `POST /v1/pty/close` (`mpw daemon pty close <dispatch>`) | Menghentikan proses PTY secara eksplisit |
+| `POST /v1/resume` (`mpw daemon resume <dispatch> [--session <id>] [--mode <headless\|pty>]`) | Melanjutkan sesi `claude --resume`, `codex resume`, atau `orca resume` |
+
+ID sesi provider (`session_id` Claude atau `thread_id` Codex) ditangkap
+otomatis dari payload hook maupun output runner lalu disimpan di
+`daemon-sessions.json` sehingga bertahan saat UI ditutup maupun daemon restart.
+Adapter Orca (`--runner orca`, override `MPW_ORCA`) bersifat opsional: jika CLI
+`orca` tidak terpasang, `OrcaAdapter::health()` melaporkan `ready: false` dan
+dispatch Orca mengembalikan `MPW_UNAVAILABLE` tanpa mengganggu runner lain.

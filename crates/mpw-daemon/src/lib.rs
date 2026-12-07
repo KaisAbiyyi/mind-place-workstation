@@ -5,7 +5,9 @@
 pub mod board;
 pub mod client;
 pub mod http;
+pub mod orca;
 mod process;
+pub mod pty;
 pub mod runner;
 pub mod runtime;
 mod worktree;

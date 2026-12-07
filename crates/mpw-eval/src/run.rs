@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn filters_done_and_blocked_are_reported_separately() {
         let (mut experiment, set) = fixture();
-        experiment.conditions.get_mut("C").unwrap().requires = Some("MPW-WP14".into());
+        experiment.conditions.get_mut("C").unwrap().requires = Some("MPW-WPX".into());
         experiment.mpw_project = None;
         let done = BTreeSet::from([TrialKey {
             task: "pr-1".into(),
@@ -471,6 +471,6 @@ mod tests {
             by("B").blocked.as_deref(),
             Some("needs 'project' in the experiment file")
         );
-        assert_eq!(by("C").blocked.as_deref(), Some("waiting for MPW-WP14"));
+        assert_eq!(by("C").blocked.as_deref(), Some("waiting for MPW-WPX"));
     }
 }

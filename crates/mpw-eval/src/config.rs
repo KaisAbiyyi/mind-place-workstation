@@ -172,23 +172,13 @@ impl Experiment {
                 Condition {
                     description: "Compiler plus lessons distilled from train tasks.".into(),
                     prepare: vec![compile],
-                    reset: vec![argv(&[
-                        "{mpw}",
-                        "rule",
-                        "reset-lessons",
-                        "--project",
-                        "{project}",
-                    ])],
-                    learn: vec![argv(&[
-                        "{mpw}",
-                        "loop",
-                        "reflect",
-                        "--project",
-                        "{project}",
-                        "--task",
-                        "{mpw_task}",
-                    ])],
-                    requires: Some("MPW-WP14".into()),
+                    // The owner fills these in. Which model distils the lessons (`mpw loop
+                    // distill`) and how a replicate starts again from the rules with no
+                    // lesson both depend on the owner's project, so the harness ships no
+                    // guess: C stays blocked until `requires` is removed.
+                    reset: Vec::new(),
+                    learn: Vec::new(),
+                    requires: Some("owner-configured learn and reset hooks".into()),
                 },
             ),
             (
@@ -212,7 +202,6 @@ impl Experiment {
                         "--out",
                         "{worktree}",
                     ])],
-                    requires: Some("MPW-WP14".into()),
                     ..Condition::default()
                 },
             ),
@@ -426,16 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn template_marks_c_and_d_as_waiting_for_wp14() {
+    fn template_leaves_c_blocked_until_the_owner_configures_learning() {
         let template = ready();
-        assert_eq!(template.conditions["A"].requires, None);
-        assert_eq!(
-            template.conditions["C"].requires.as_deref(),
-            Some("MPW-WP14")
-        );
-        assert_eq!(
-            template.conditions["D"].requires.as_deref(),
-            Some("MPW-WP14")
-        );
+        for open in ["A", "B", "D"] {
+            assert_eq!(template.conditions[open].requires, None, "{open}");
+        }
+        let c = &template.conditions["C"];
+        assert!(c.requires.is_some());
+        assert!(c.learn.is_empty() && c.reset.is_empty());
     }
 }

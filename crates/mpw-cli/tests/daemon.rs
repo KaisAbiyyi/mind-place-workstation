@@ -568,3 +568,221 @@ fn agy_session_records_runner_exit_promptly_after_the_trailing_turn() {
     assert!(entry["usage"]["tokens"].is_null());
     assert_eq!(task_status(&project), "review");
 }
+
+#[test]
+fn interactive_pty_survives_client_detach_and_reattach() {
+    let tools = tempfile::tempdir().unwrap();
+    let provider = provider_fixture(tools.path());
+    let project = Project::new();
+    let _server = Server::start(
+        &project,
+        &[
+            ("MPW_AGY", &provider),
+            ("MPW_FIXTURE_MODE", Path::new("pty_interactive")),
+        ],
+    );
+
+    let session = decode(run(
+        project.root(),
+        &[
+            "daemon",
+            "dispatch",
+            TASK,
+            "--owner",
+            "MPW PTY test",
+            "--runner",
+            "agy",
+            "--mode",
+            "pty",
+            "--cols",
+            "100",
+            "--rows",
+            "30",
+            "--checks",
+            project.checks.to_str().unwrap(),
+        ],
+    ));
+    let dispatch = session["dispatch"].as_str().unwrap();
+    assert_eq!(session["mode"], "pty");
+
+    // First client attaches and reads initial output, then disconnects (simulating UI close).
+    let first_chunk = wait_for(|| {
+        let chunk = decode(run(
+            project.root(),
+            &[
+                "daemon",
+                "pty",
+                "read",
+                dispatch,
+                "--offset",
+                "0",
+                "--wait-ms",
+                "500",
+            ],
+        ));
+        chunk["data"]
+            .as_str()
+            .is_some_and(|text| text.contains("PTY_READY"))
+            .then_some(chunk)
+    });
+    assert_eq!(first_chunk["alive"], true);
+    assert_eq!(first_chunk["cols"], 100);
+    assert_eq!(first_chunk["rows"], 30);
+    let offset_after_detach = first_chunk["next_offset"].as_u64().unwrap();
+
+    // No UI/client is connected while we wait: the daemon keeps the PTY agent alive.
+    std::thread::sleep(Duration::from_millis(300));
+    let status = decode(run(project.root(), &["daemon", "status"]));
+    assert_eq!(status[0]["status"], "working");
+    assert_eq!(status[0]["pty_alive"], true);
+    assert_eq!(status[0]["provider_session_id"], "pty-sess-9001");
+
+    // Second client ("reopened UI") resizes and sends interactive input through the PTY.
+    let resized = decode(run(
+        project.root(),
+        &[
+            "daemon", "pty", "resize", dispatch, "--cols", "132", "--rows", "40",
+        ],
+    ));
+    assert_eq!(resized["cols"], 132);
+    assert_eq!(resized["rows"], 40);
+
+    let input_reply = decode(run(
+        project.root(),
+        &["daemon", "pty", "input", dispatch, "COMPLETE\r\n"],
+    ));
+    assert!(input_reply["written"].as_u64().unwrap() >= 9);
+
+    let finished = wait_for(|| {
+        let view = decode(run(project.root(), &["daemon", "status"]));
+        matches!(view[0]["status"].as_str(), Some("done" | "failed")).then(|| view[0].clone())
+    });
+    assert_eq!(finished["status"], "done", "{finished:?}");
+    assert_eq!(task_status(&project), "review");
+
+    // Reading persisted scrollback after exit still serves the delta and full log.
+    let delta = decode(run(
+        project.root(),
+        &[
+            "daemon",
+            "pty",
+            "read",
+            dispatch,
+            "--offset",
+            &offset_after_detach.to_string(),
+        ],
+    ));
+    assert_eq!(delta["alive"], false);
+    assert!(
+        delta["data"].as_str().unwrap().contains("PTY_DONE"),
+        "{delta:?}"
+    );
+}
+
+#[test]
+fn claude_codex_and_orca_sessions_persist_and_resume_across_daemon_restart() {
+    let tools = tempfile::tempdir().unwrap();
+    let provider = provider_fixture(tools.path());
+
+    for (runner, env_var, mode, expected_sid) in [
+        ("claude", "MPW_CLAUDE", "headless", "claude-sid-77"),
+        ("codex", "MPW_CODEX", "pty", "codex-tid-88"),
+        ("orca", "MPW_ORCA", "pty", "orca-sid-55"),
+    ] {
+        let project = Project::new();
+        let server = Server::start(
+            &project,
+            &[
+                (env_var, &provider),
+                ("MPW_FIXTURE_MODE", Path::new("pause_then_resume")),
+            ],
+        );
+        let session = decode(run(
+            project.root(),
+            &[
+                "daemon",
+                "dispatch",
+                TASK,
+                "--owner",
+                "MPW Resume test",
+                "--runner",
+                runner,
+                "--mode",
+                mode,
+                "--checks",
+                project.checks.to_str().unwrap(),
+            ],
+        ));
+        let dispatch = session["dispatch"].as_str().unwrap();
+
+        // First run pauses before acceptance is satisfied -> session waits with saved provider id.
+        let paused = wait_for(|| {
+            let view = decode(run(project.root(), &["daemon", "status"]));
+            (view[0]["status"] == "waiting" && view[0]["resumable"] == true)
+                .then(|| view[0].clone())
+        });
+        assert_eq!(paused["provider_session_id"], expected_sid, "{paused:?}");
+
+        // Restart the daemon to verify persisted session id survives restart before resuming.
+        drop(server);
+        let _restarted = Server::start(
+            &project,
+            &[
+                (env_var, &provider),
+                ("MPW_FIXTURE_MODE", Path::new("pause_then_resume")),
+            ],
+        );
+        let after_restart = decode(run(project.root(), &["daemon", "status"]));
+        assert_eq!(after_restart[0]["provider_session_id"], expected_sid);
+        assert_eq!(after_restart[0]["resumable"], true);
+
+        let resumed = decode(run(
+            project.root(),
+            &[
+                "daemon",
+                "resume",
+                dispatch,
+                "--prompt",
+                "finish greeting.txt",
+            ],
+        ));
+        assert_eq!(resumed["dispatch"], dispatch);
+        assert_eq!(resumed["provider_session_id"], expected_sid);
+        assert_eq!(resumed["resume_count"], 1);
+
+        let finished = wait_for(|| {
+            let view = decode(run(project.root(), &["daemon", "status"]));
+            matches!(view[0]["status"].as_str(), Some("done" | "failed")).then(|| view[0].clone())
+        });
+        assert_eq!(finished["status"], "done", "{runner}: {finished:?}");
+        assert_eq!(task_status(&project), "review");
+    }
+}
+
+#[test]
+fn missing_optional_orca_cli_fails_cleanly_without_breaking_daemon() {
+    let project = Project::new();
+    let _server = Server::start(&project, &[("MPW_ORCA", Path::new("missing-orca.exe"))]);
+    let failed = run(
+        project.root(),
+        &[
+            "daemon",
+            "dispatch",
+            TASK,
+            "--owner",
+            "MPW test",
+            "--runner",
+            "orca",
+            "--checks",
+            project.checks.to_str().unwrap(),
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("MPW_UNAVAILABLE"),
+        "{failed:?}"
+    );
+    // Daemon remains healthy for other runners.
+    let copy = project.dispatch("copy-prompt");
+    assert!(copy["prompt"].is_string());
+}

@@ -143,7 +143,7 @@ fn experiment(fixture: &Fixture) -> Experiment {
             "W".to_owned(),
             Condition {
                 description: "waits".into(),
-                requires: Some("MPW-WP14".into()),
+                requires: Some("MPW-WPX".into()),
                 ..Condition::default()
             },
         ),
@@ -327,7 +327,7 @@ fn builds_validates_runs_resumes_and_reports() {
 
     // Report.
     let (blocked, planned) = run::gaps(&ctx, &set);
-    assert_eq!(blocked["W"], "waiting for MPW-WP14");
+    assert_eq!(blocked["W"], "waiting for MPW-WPX");
     let bytes = std::fs::read(fixture.data.join(run::RESULTS)).unwrap();
     let build = || {
         report::build(&Inputs {
@@ -363,7 +363,7 @@ fn builds_validates_runs_resumes_and_reports() {
     assert_eq!(a.pass_rate, Some(0.5));
     let text = report::render(&report);
     assert_eq!(text, report::render(&build()));
-    assert!(text.contains("blocked: waiting for MPW-WP14"));
+    assert!(text.contains("blocked: waiting for MPW-WPX"));
     assert!(text.contains("`git --version`"));
 }
 
