@@ -12,6 +12,7 @@ mpw-core = { path = "../mpw-core" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tempfile.workspace = true
 
 [lints]

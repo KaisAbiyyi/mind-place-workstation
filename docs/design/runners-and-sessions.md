@@ -34,7 +34,7 @@ Output default pendek; `--json` memberi data lengkap, termasuk error (`{"error":
 
 - **Done tepat sekali:** satu transaksi, jadi laporan paralel atau ulang ditolak (`MPW_ILLEGAL_TRANSITION`). Setelah `rework`, dispatch yang sama boleh lapor sekali lagi. Done dari Claimed mencatat `start` dulu.
 - **Fencing:** `checkpoint`, `done`, `ask` dan `rule propose` menolak dispatch yang bukan terkini. Dispatch id hanya dicetak oleh `claim`.
-- **Lease:** default CLI 60 menit (`--lease-minutes`, maks 1440) karena belum ada hook yang mengirim heartbeat. `checkpoint`, `ask` dan `rule propose` memperpanjangnya.
+- **Lease:** default CLI 60 menit (`--lease-minutes`, maks 1440). `checkpoint`, `ask` dan `rule propose` memperpanjangnya.
 - **Index selalu segar:** tiap perintah membangun ulang index dari op log di memori, jadi claim tidak diputuskan dari index basi.
 - **Satu root:** `--project`, `MPW_PROJECT`, atau folder saat ini. Dari worktree task, CLI selalu memakai checkout utama untuk claim **dan** untuk membaca task/rule. Rule yang baru ada di branch task belum berlaku sebelum di-merge.
 - **Usulan rule bukan rule:** disimpan di `.mindplace/runtime/`, tidak masuk op log dan tidak mengubah effective ruleset. Record CNF butuh evidence yang CLI belum punya (identitas sumber mengikuti WP19), dan rule hanya berlaku setelah ditulis serta di-merge maintainer. Usulan, pertanyaan dan checkpoint bersifat volatil.
@@ -79,16 +79,28 @@ di transaksi perpindahan ke `review`, termasuk dari `mpw task done`. Worker
 menerima `MPW_ACCEPTANCE_PENDING` sampai checklist terpenuhi.
 
 Claude Code mengirim `SessionStart`, `Notification`, dan `Stop`. Stop
-mengembalikan exit code 2 jika checklist atau laporan selesai masih kurang.
+mengembalikan exit code 2 untuk `MPW_ACCEPTANCE_PENDING`. Daemon yang tidak
+terjangkau dan dispatch kedaluwarsa menghasilkan exit code 0.
 Codex mengirim notifikasi pada akhir turn. Notifikasi ini melaporkan hasil gate
 ke daemon. Gate transaksi menentukan apakah task dapat pindah ke `review`.
 Runner mencatat status exit secara terpisah jika hook belum menyatakan selesai.
-Rekaman dan output terbatas per proses tersimpan di `.mindplace/daemon/`. Daemon
-yang baru tidak mengadopsi kembali handle proses dari daemon lama.
+Rekaman dan output terbatas per proses tersimpan di `.mindplace/daemon/`.
+Daemon menyimpan 256 sesi terminal terbaru serta sesi yang masih aktif atau
+dikarantina. Selama runner headless hidup, daemon memperbarui lease secara
+berkala. Saat startup, daemon mencocokkan PID dan waktu mulai proses. Runner
+yang masih hidup mempertahankan reservasi worktree sampai keluar, bahkan jika
+lease dispatch sudah habis. Untuk sesi yang dikarantina karena identitas
+runner belum tersimpan, hentikan daemon dan pastikan proses lama sudah keluar
+sebelum menghapus entri dispatch tersebut dari `daemon-sessions.json`.
+
+Ledger menerima telemetri dari stdout runner saat proses keluar. Gunakan
+`--source <id>` untuk memilih akun atau kuota pada dispatch. Lihat
+[Ledger, limit dan pace](ledger-and-pace.md).
 
 `GET /v1/sessions` menyajikan status sesi untuk UI/CLI. `POST /v1/dispatch`
 membutuhkan token operator lokal dan `POST /v1/hooks` membutuhkan kredensial
-dispatch yang masih berlaku. Token operator disimpan di metadata Git checkout utama.
+dispatch yang masih berlaku. Token operator disimpan di metadata Git checkout
+utama. Koneksi HTTP memiliki tenggat I/O tetap lima detik.
 Mutasi HTTP dari browser ditolak. Worker Codex
 memakai sandbox workspace-write dengan akses tulis tambahan ke
 `.mindplace/runtime/` untuk database worker WP06. Berkas kontrol daemon

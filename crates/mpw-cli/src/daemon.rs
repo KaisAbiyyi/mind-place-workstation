@@ -12,6 +12,7 @@ const HELP: &str = "\
 USAGE:
   mpw daemon serve --project <dir> [--bind <addr>] [--ui <dir>]
   mpw daemon dispatch <task> --owner <name> --runner <copy-prompt|claude|codex|agy> --checks <file> [--project <dir>]
+    [--source <id>] [--lease-ms <milliseconds>]
   mpw daemon status [--project <dir>]
   mpw daemon stop <dispatch> [--project <dir>]
   mpw daemon hook <claude|codex> [--project <dir>] [--dispatch <id>]
@@ -45,6 +46,12 @@ pub fn run(items: &[String]) -> Result<String> {
                 serde_json::from_value(Value::String(args.require("runner")?))
                     .map_err(|_| usage("runner must be copy-prompt, claude, codex or agy"))?;
             let checks = PathBuf::from(args.require("checks")?);
+            let source = args.take("source");
+            let lease_ms = args
+                .take_number("lease-ms")?
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| usage("--lease-ms is out of range"))?;
             let [task] = args.positionals(["task"])?;
             let checks = input(File::open(checks).map_err(io_error)?)?;
             client::dispatch(
@@ -54,6 +61,8 @@ pub fn run(items: &[String]) -> Result<String> {
                     owner,
                     runner,
                     checks,
+                    lease_ms,
+                    source,
                 },
             )?
         }

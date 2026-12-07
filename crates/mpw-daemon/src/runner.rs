@@ -1,4 +1,5 @@
 use mpw_core::compiler::Target;
+use mpw_core::ledger::Provider;
 use mpw_core::{MpwError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,6 +16,17 @@ pub enum RunnerKind {
 }
 
 impl RunnerKind {
+    pub(crate) fn provider(self) -> Option<Provider> {
+        match self {
+            Self::CopyPrompt => None,
+            Self::Claude => Some(Provider::Claude),
+            Self::Codex => Some(Provider::Codex),
+            Self::Agy => Some(Provider::Agy),
+        }
+    }
+    pub(crate) fn is_headless(self) -> bool {
+        self != Self::CopyPrompt
+    }
     pub(crate) fn target(self) -> Target {
         match self {
             Self::Claude => Target::Claude,
@@ -93,6 +105,22 @@ pub(crate) fn spawn(kind: RunnerKind, executable: &Path, launch: &Launch<'_>) ->
         .stderr(Stdio::piped());
     match kind {
         RunnerKind::Claude => {
+            for (key, _) in std::env::vars_os() {
+                let name = key.to_string_lossy().to_ascii_uppercase();
+                let credentials = matches!(
+                    name.as_str(),
+                    "CLAUDE_CODE_OAUTH_TOKEN"
+                        | "CLAUDE_CODE_OAUTH_TOKEN_FILE"
+                        | "CLAUDE_CODE_OAUTH_TOKEN_FD"
+                        | "CLAUDE_CODE_API_KEY"
+                        | "CLAUDE_CODE_API_KEY_FD"
+                        | "CLAUDE_CODE_AUTH_TOKEN"
+                        | "CLAUDE_CODE_CONFIG_DIR"
+                );
+                if name == "CLAUDECODE" || (name.starts_with("CLAUDE_CODE_") && !credentials) {
+                    command.env_remove(key);
+                }
+            }
             // No task data is interpolated into the hook shell command.
             let hook = json!([{ "hooks": [{ "type": "command", "command": "mpw daemon hook claude", "timeout": 15 }] }]);
             let settings =
