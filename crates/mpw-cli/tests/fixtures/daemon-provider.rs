@@ -27,8 +27,19 @@ fn claude_hook(event: &str, expected: i32) {
     assert_eq!(child.wait().unwrap().code(), Some(expected));
 }
 
+fn hold_until_released() {
+    std::fs::write("runner-ready", "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::path::Path::new("runner-release").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn main() {
-    let claude = std::env::args().nth(1).as_deref() == Some("-p");
+    // agy and claude both take `-p`; only claude is given hook settings.
+    let print = std::env::args().nth(1).as_deref() == Some("-p");
+    let claude = print && std::env::args().any(|arg| arg == "--settings");
+    let agy = print && !claude;
     if claude {
         assert!(std::env::var_os("CLAUDECODE").is_none());
         assert!(std::env::var_os("CLAUDE_CODE_TEST_SESSION").is_none());
@@ -43,17 +54,13 @@ fn main() {
         claude_hook("SessionStart", 0);
         claude_hook("Notification", 0);
         claude_hook("Stop", 2);
-    } else {
+    } else if !agy {
         assert_eq!(std::env::args().nth(1).as_deref(), Some("exec"));
         assert!(std::env::var_os("CODEX_WINDOWS_REGISTERED_CORE").is_none());
     }
     let mode = std::env::var("MPW_FIXTURE_MODE").unwrap_or_default();
     if mode == "quiet" {
-        std::fs::write("runner-ready", "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !std::path::Path::new("runner-release").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        hold_until_released();
         return;
     }
     std::fs::write("greeting.txt", b"hello from mpw\n").unwrap();
@@ -71,7 +78,13 @@ fn main() {
         .status()
         .unwrap()
         .success());
-    if claude {
+    if agy {
+        // agy has no hooks: it finishes the task, then spends a trailing turn
+        // running with no usage metadata before the process exits.
+        if mode == "trailing" {
+            hold_until_released();
+        }
+    } else if claude {
         claude_hook("Stop", 0);
         println!(
             "{}",
