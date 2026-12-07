@@ -28,6 +28,7 @@ pub mod reviewer;
 pub mod ruleset;
 pub mod status;
 pub mod store;
+pub mod utility;
 pub mod worker;
 
 pub use claims::ClaimStore;
