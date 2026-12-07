@@ -8,18 +8,23 @@
 //! work packages add the ledger and eviction (`WP10`/`WP14`).
 
 mod acceptance;
+pub mod agent_loop;
 pub mod claims;
 pub use acceptance::{AcceptanceCheck, AcceptanceGate};
 pub mod compiler;
+pub mod distiller;
 pub mod error;
 pub mod format;
 pub mod lanes;
 pub mod ledger;
+pub mod llm;
 pub mod materialize;
 pub mod op_log;
+pub mod planner;
 pub mod ports;
 pub mod projection;
 pub mod record;
+pub mod reviewer;
 pub mod ruleset;
 pub mod status;
 pub mod store;
