@@ -8,11 +8,12 @@ use crate::runner::{
 };
 use crate::worktree;
 use mpw_core::claims::{Clock, DispatchId, SystemClock};
-use mpw_core::compiler::{compile, CompileOptions, Role};
+use mpw_core::compiler::{compile, CompileOptions, Role, Target};
 use mpw_core::lanes::TaskStatus;
 use mpw_core::ledger::{self, Provider, Usage};
-use mpw_core::materialize::materialize;
+use mpw_core::materialize::{collect_assets, materialize};
 use mpw_core::record::NodeKind;
+use mpw_core::skills::{effective_task_skills, verify_installed_skill};
 use mpw_core::{AcceptanceCheck, AcceptanceGate, ClaimStore, MpwError, Result, SqliteStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -374,7 +375,20 @@ impl Runtime {
         let setup = || -> Result<Value> {
             let runtime = self.project.join(STATE_DIR);
             worktree::ensure(&self.project, &worktree, &runtime.join("empty-hooks"))?;
-            materialize(&worktree, &compiled.files)?;
+            let active_skills = effective_task_skills(&self.project, &task.key, &compiled.skills)?;
+            for name in &active_skills {
+                verify_installed_skill(&self.project, name)?;
+            }
+            let mut to_write = compiled.files.clone();
+            if !active_skills.is_empty() || !compiled.mcp.is_empty() {
+                to_write.extend(collect_assets(
+                    &self.project,
+                    request.runner.target() == Target::Claude,
+                    &active_skills,
+                    &compiled.mcp,
+                )?);
+            }
+            materialize(&worktree, &to_write)?;
             let mut prompt = format!(
                 "Complete MPW task {} in this task worktree. Run mpw guide first. The task is already claimed with dispatch {}. Use this dispatch for checkpoint and done. Read the task with mpw task show {} and use the generated worktree context. Report done only after checking all acceptance items. If MPW returns MPW_ACCEPTANCE_PENDING, fix the unmet check and try again.\n\nAcceptance files and required contents (JSON):\n{}",
                 task.key, id, task.key, serde_json::to_string(&gate.checks).map_err(unavailable)?

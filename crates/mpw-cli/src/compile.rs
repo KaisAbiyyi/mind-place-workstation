@@ -9,6 +9,7 @@ use mpw_core::compiler::{
 };
 use mpw_core::ledger;
 use mpw_core::materialize::{collect_assets, materialize};
+use mpw_core::skills::{effective_task_skills, verify_installed_skill};
 use mpw_core::utility::{score_clause_utilities, UtilityPolicy};
 use mpw_core::{MpwError, Result};
 use serde_json::{json, Value};
@@ -180,10 +181,20 @@ fn compile_command(args: &mut Args) -> Result<String> {
         for compiled in &results {
             files.extend(compiled.files.iter().cloned());
             let claude = compiled.report.target == Target::Claude;
+            let active_skills = match task.as_deref() {
+                Some(task_key) => {
+                    let skills = effective_task_skills(&session.root, task_key, &compiled.skills)?;
+                    for name in &skills {
+                        verify_installed_skill(&session.root, name)?;
+                    }
+                    skills
+                }
+                None => compiled.skills.clone(),
+            };
             files.extend(collect_assets(
                 &session.root,
                 claude,
-                &compiled.skills,
+                &active_skills,
                 &compiled.mcp,
             )?);
         }
