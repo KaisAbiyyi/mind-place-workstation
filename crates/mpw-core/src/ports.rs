@@ -6,6 +6,7 @@
 
 use crate::error::Result;
 use crate::llm::{LlmRequest, LlmResponse};
+use crate::notify::Notification;
 use serde::{Deserialize, Serialize};
 
 /// Canonical architectural port names defined by ADR-001.
@@ -87,6 +88,8 @@ pub trait ArchivePort {
 pub trait Notifier {
     fn adapter_name(&self) -> &'static str;
     fn health(&self) -> Result<PortHealth>;
+    /// Sends one notification. A failure is an error; retrying is the caller's job.
+    fn notify(&self, notification: &Notification) -> Result<()>;
 }
 
 /// Agent execution runner port (`copy-prompt`, `headless`, `pty`, Orca, `WP06`/`WP08`/`WP09`).

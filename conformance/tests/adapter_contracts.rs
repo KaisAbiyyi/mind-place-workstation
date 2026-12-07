@@ -51,6 +51,9 @@ impl Notifier for StubNotifier {
     fn health(&self) -> Result<PortHealth> {
         Ok(PortHealth::ready(PortKind::Notifier, self.adapter_name()))
     }
+    fn notify(&self, _notification: &mpw_core::notify::Notification) -> Result<()> {
+        Ok(())
+    }
 }
 
 struct StubRunner;

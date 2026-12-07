@@ -307,6 +307,32 @@ impl ClaimStore {
             .map_err(db_error)
     }
 
+    /// Questions after `after_id`, oldest first, at most `limit`.
+    pub fn questions_after(&self, after_id: u64, limit: usize) -> Result<Vec<Question>> {
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "SELECT {QUESTION_COLUMNS} FROM questions WHERE id > ?1 ORDER BY id LIMIT ?2"
+            ))
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map(params![after_id as i64, limit as i64], question_from_row)
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(db_error)
+    }
+
+    /// The id of the newest question, or 0 when there is none.
+    pub fn last_question_id(&self) -> Result<u64> {
+        let id: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM questions", [], |row| {
+                row.get(0)
+            })
+            .map_err(db_error)?;
+        Ok(id as u64)
+    }
+
     /// The number of unanswered questions of every task that has any.
     pub fn open_question_counts(&self) -> Result<BTreeMap<String, usize>> {
         let mut statement = self

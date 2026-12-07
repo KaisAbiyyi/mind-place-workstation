@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "mpw-core",
  "mpw-daemon",
+ "mpw-notify",
  "serde",
  "serde_json",
  "sha2",
@@ -277,6 +278,18 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
+]
+
+[[package]]
+name = "mpw-notify"
+version = "0.1.0"
+dependencies = [
+ "mpw-core",
+ "mpw-github",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
  "ureq",
 ]
 
