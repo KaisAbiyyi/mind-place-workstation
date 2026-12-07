@@ -5,6 +5,8 @@ import type {
   LaneName,
   LanePage,
   ProjectView,
+  RuleBudget,
+  TaskDetail,
 } from "./types.ts";
 
 /**
@@ -66,5 +68,17 @@ export function createHttpDaemonClient(
       getJson<LanePage>(
         `/v1/projects/${encodeURIComponent(project)}/lanes/${lane}?offset=${Math.max(0, Math.trunc(offset))}&limit=${Math.max(1, Math.trunc(limit))}`,
       ),
+    task: (project: string, key: string) => {
+      // A task key is `<project>/<kind>/<name>`; the path carries the last two parts.
+      const parts = key.split("/");
+      if (parts.length !== 3 || parts[0] !== project) {
+        return Promise.reject(new Error(`Not a task of project '${project}'`));
+      }
+      return getJson<TaskDetail>(
+        `/v1/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(parts[1] ?? "")}/${encodeURIComponent(parts[2] ?? "")}`,
+      );
+    },
+    ruleBudget: (project: string) =>
+      getJson<RuleBudget>(`/v1/projects/${encodeURIComponent(project)}/rules/budget`),
   };
 }

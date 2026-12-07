@@ -102,6 +102,25 @@ fn fixture() -> Fixture {
         "attrs": { "clause": "R-001", "change": "amend" },
         "evidence": evidence(), "base_rev": 0,
     })));
+    // `node()` sets no body, so the task with a body is written directly.
+    records.push(record(json!({
+        "op": "upsert", "key": "demo/task/detail", "kind": "task", "title": "Task with a body",
+        "summary": "A task that waits on another one.",
+        "body": "Intro line\n- [x] first thing\n* [ ] second thing\n- not a check\n\u{7}bell",
+        "attrs": {
+            "status": "blocked", "importance": 7,
+            "environment": "Local Windows", "lock": "mpw-ui",
+        },
+        "evidence": evidence(), "base_rev": 0,
+    })));
+    records.push(record(json!({
+        "op": "link", "from": "demo/task/detail", "rel": "depends_on", "to": "demo/task/old",
+        "evidence": evidence(),
+    })));
+    records.push(record(json!({
+        "op": "link", "from": "demo/task/ready1", "rel": "depends_on", "to": "demo/task/detail",
+        "evidence": evidence(),
+    })));
     append(dir.path(), 1, &records);
 
     let clock = ManualClock(Arc::new(AtomicI64::new(NOW - 10 * HOUR)));
@@ -254,6 +273,75 @@ fn home_lists_projects_what_needs_a_person_and_what_runs_long() {
     };
     assert_eq!(codes_of("running"), ["stale_heartbeat", "slow_in_status"]);
     assert_eq!(codes_of("review"), ["review_loop"]);
+}
+
+#[test]
+fn a_task_in_detail_has_its_checklist_neighbours_and_rules() {
+    let fixture = fixture();
+    let detail = board(&fixture)
+        .task("demo", "demo/task/detail", NOW)
+        .unwrap();
+    assert_eq!(detail["title"], "Task with a body");
+    assert_eq!(detail["status"], "blocked");
+    assert_eq!(detail["environment"], "Local Windows");
+    assert_eq!(detail["lock"], "mpw-ui");
+    assert_eq!(
+        detail["acceptance"],
+        json!([
+            { "text": "first thing", "done": true },
+            { "text": "second thing", "done": false },
+        ])
+    );
+    assert!(
+        !detail["body"].as_str().unwrap().contains('\u{7}'),
+        "control characters are removed"
+    );
+    assert_eq!(detail["prerequisites"][0]["key"], key("old"));
+    assert_eq!(detail["prerequisites"][0]["status"], "done");
+    assert_eq!(detail["opens"][0]["key"], key("ready1"));
+    assert_eq!(detail["opens"][0]["status"], "ready");
+    let rules: Vec<&str> = detail["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["clause"].as_str().unwrap())
+        .collect();
+    assert_eq!(rules, ["R-001", "R-002"]);
+    assert!(detail["ruleset_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert!(detail["since_ms"].is_i64());
+}
+
+#[test]
+fn task_detail_refuses_unknown_wrong_kind_and_foreign_tasks() {
+    let fixture = fixture();
+    let board = board(&fixture);
+    assert!(board.task("demo", "demo/task/nope", NOW).is_err());
+    assert!(board.task("demo", "demo/rule/a2", NOW).is_err());
+    assert!(board.task("nope", "demo/task/old", NOW).is_err());
+    assert!(board.task("demo", "other/task/old", NOW).is_err());
+}
+
+#[test]
+fn the_rule_budget_reports_each_role_against_its_budget() {
+    let fixture = fixture();
+    let budget = board(&fixture).rules_budget("demo").unwrap();
+    let roles = budget["roles"].as_array().unwrap();
+    let names: Vec<&str> = roles.iter().map(|r| r["role"].as_str().unwrap()).collect();
+    assert_eq!(names, ["implementor", "reviewer", "planner"]);
+    let budgets: Vec<u64> = roles
+        .iter()
+        .map(|r| r["budget_tokens"].as_u64().unwrap())
+        .collect();
+    assert_eq!(budgets, [2000, 3000, 4000]);
+    for role in roles {
+        assert!(role["tokens"].as_u64().unwrap() > 0, "{role}");
+        assert!(role["tokens"].as_u64().unwrap() <= role["budget_tokens"].as_u64().unwrap());
+        assert_eq!(role["included"], 2);
+    }
+    assert!(board(&fixture).rules_budget("nope").is_err());
 }
 
 #[test]
@@ -439,6 +527,24 @@ fn the_api_answers_over_http_on_loopback() {
     let page: Value =
         serde_json::from_str(&get(addr, "/v1/projects/demo/lanes/up-next", "").body).unwrap();
     assert!(page["total"].is_number());
+
+    let detail: Value =
+        serde_json::from_str(&get(addr, "/v1/projects/demo/tasks/task/detail", "").body).unwrap();
+    assert_eq!(detail["key"], "demo/task/detail");
+    let budget = get(addr, "/v1/projects/demo/rules/budget", "");
+    assert_eq!(budget.status, 200);
+    assert_eq!(
+        get(addr, "/v1/projects/demo/tasks/task/missing", "").status,
+        400
+    );
+    assert_eq!(
+        get(addr, "/v1/projects/demo/tasks/Task/detail", "").status,
+        404
+    );
+    assert_eq!(
+        get(addr, "/v1/projects/demo/tasks/task/a/b", "").status,
+        404
+    );
 
     assert_eq!(get(addr, "/v1/projects/nope", "").status, 404);
     assert_eq!(get(addr, "/v1/projects/Demo!", "").status, 404);

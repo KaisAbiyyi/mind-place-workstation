@@ -1,0 +1,448 @@
+//! The whole harness against a throwaway git repository. The "agent" is `git apply` of a
+//! prepared patch and the owner's test is a `git grep`, so no model and no build tool is needed
+//! and nothing here costs quota.
+
+use mpw_eval::config::{Condition, Experiment, OracleRule};
+use mpw_eval::proc::git;
+use mpw_eval::report::{self, Inputs, Scope};
+use mpw_eval::run::{self, Filter};
+use mpw_eval::taskset::{self, Split, TaskSet};
+use mpw_eval::trial::{Context, Status};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    data: PathBuf,
+    work: PathBuf,
+    patches: PathBuf,
+}
+
+fn commit(repo: &Path, subject: &str, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    git(repo, &["add", "--all"]).unwrap();
+    git(repo, &["commit", "-q", "-m", subject]).unwrap();
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    git(&repo, &["config", "user.name", "Owner"]).unwrap();
+    git(&repo, &["config", "user.email", "owner@example.invalid"]).unwrap();
+    git(&repo, &["config", "core.autocrlf", "false"]).unwrap();
+    commit(
+        &repo,
+        "init",
+        &[
+            ("src/a.rs", "todo\n"),
+            ("src/b.rs", "todo\n"),
+            ("docs/readme.md", "x\n"),
+        ],
+    );
+    commit(
+        &repo,
+        "Add a (#2)\n\nMake a say SOLVED-a.",
+        &[("src/a.rs", "SOLVED-a\n"), ("tests/a.pat", "SOLVED-a\n")],
+    );
+    commit(
+        &repo,
+        "Add b (#3)\n\nMake b say SOLVED-b.\n\nCo-Authored-By: Someone <s@example.invalid>",
+        &[("src/b.rs", "SOLVED-b\n"), ("tests/b.pat", "SOLVED-b\n")],
+    );
+    commit(&repo, "Docs only (#4)", &[("docs/readme.md", "y\n")]);
+    commit(&repo, "Tests only (#5)", &[("tests/c.pat", "SOLVED-c\n")]);
+    commit(&repo, "No pull request here", &[("docs/readme.md", "z\n")]);
+
+    // The patches the pretend agent applies: the source half of each PR, per condition.
+    let patches = dir.path().join("patches");
+    std::fs::create_dir_all(&patches).unwrap();
+    let shas = git(
+        &repo,
+        &["log", "--first-parent", "--reverse", "--format=%H"],
+    )
+    .unwrap();
+    let shas: Vec<&str> = shas.lines().collect();
+    for (name, parent, merge) in [("pr-2", shas[0], shas[1]), ("pr-3", shas[1], shas[2])] {
+        let patch = git(&repo, &["diff", parent, merge, "--", "src"]).unwrap();
+        std::fs::write(patches.join(format!("A-{name}.patch")), &patch).unwrap();
+        std::fs::write(patches.join(format!("B-{name}.patch")), &patch).unwrap();
+        std::fs::write(patches.join(format!("L-{name}.patch")), &patch).unwrap();
+    }
+    // A has no patch for pr-3, so A fails there.
+    std::fs::remove_file(patches.join("A-pr-3.patch")).unwrap();
+    std::fs::write(
+        patches.join("context.patch"),
+        "diff --git a/CONTEXT.md b/CONTEXT.md\nnew file mode 100644\n--- /dev/null\n+++ b/CONTEXT.md\n@@ -0,0 +1 @@\n+rules\n",
+    )
+    .unwrap();
+
+    Fixture {
+        data: dir.path().join("data"),
+        work: dir.path().join("work"),
+        patches,
+        repo,
+        _dir: dir,
+    }
+}
+
+fn argv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn experiment(fixture: &Fixture) -> Experiment {
+    let mut experiment = Experiment::template("e2e", &fixture.repo);
+    experiment.model = "model-x".into();
+    experiment.effort = "high".into();
+    experiment.replicates = 2;
+    let patches = fixture.patches.to_string_lossy().into_owned();
+    experiment.agent = argv(&[
+        "git",
+        "apply",
+        &format!("{patches}/{{condition}}-{{task_id}}.patch"),
+    ]);
+    experiment.cli_versions = vec![argv(&["git", "--version"])];
+    experiment.oracles = vec![OracleRule {
+        prefix: "tests/".into(),
+        argv: argv(&["git", "grep", "-q", "-F", "-f", "{file}", "--", "src"]),
+    }];
+    let learn = Condition {
+        description: "learns".into(),
+        learn: vec![argv(&[
+            "git",
+            "init",
+            "-q",
+            "{result_dir}/learned-{task_id}",
+        ])],
+        ..Condition::default()
+    };
+    experiment.conditions = BTreeMap::from([
+        (
+            "A".to_owned(),
+            Condition {
+                description: "static".into(),
+                ..Condition::default()
+            },
+        ),
+        (
+            "B".to_owned(),
+            Condition {
+                description: "compiled".into(),
+                prepare: vec![argv(&["git", "apply", &format!("{patches}/context.patch")])],
+                ..Condition::default()
+            },
+        ),
+        ("L".to_owned(), learn),
+        (
+            "W".to_owned(),
+            Condition {
+                description: "waits".into(),
+                requires: Some("MPW-WPX".into()),
+                ..Condition::default()
+            },
+        ),
+    ]);
+    experiment.validate().unwrap();
+    experiment
+}
+
+fn context<'a>(experiment: &'a Experiment, fixture: &'a Fixture) -> Context<'a> {
+    Context {
+        experiment,
+        data: &fixture.data,
+        work: &fixture.work,
+        mpw: "mpw".into(),
+    }
+}
+
+fn worktrees(repo: &Path) -> usize {
+    git(repo, &["worktree", "list"]).unwrap().lines().count()
+}
+
+#[test]
+fn builds_validates_runs_resumes_and_reports() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+
+    // Task set: only the two PRs with both a test and a source change.
+    let mut set = taskset::build(&experiment, None).unwrap();
+    let ids: Vec<&str> = set.tasks.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(ids, ["pr-2", "pr-3"]);
+    let reasons: Vec<(u64, &str)> = set
+        .excluded
+        .iter()
+        .map(|e| (e.pr, e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (4, "no separate test file changed"),
+            (5, "no source file changed")
+        ]
+    );
+    let first = &set.tasks[0];
+    assert_eq!(first.statement, "Add a\n\nMake a say SOLVED-a.");
+    assert_eq!(first.test_files, ["tests/a.pat"]);
+    assert_eq!(first.source_files, ["src/a.rs"]);
+    assert_eq!(
+        first.oracle,
+        [argv(&[
+            "git",
+            "grep",
+            "-q",
+            "-F",
+            "-f",
+            "tests/a.pat",
+            "--",
+            "src"
+        ])]
+    );
+    assert!(!set.tasks[1].statement.contains("Co-Authored-By"));
+    assert_eq!(set.tasks[0].order, 1);
+    assert!(set.tasks.iter().any(|t| t.split == Split::Train));
+    assert!(set.tasks.iter().any(|t| t.split == Split::HeldOut));
+    // The split does not move when the set is rebuilt.
+    assert_eq!(taskset::build(&experiment, None).unwrap(), set);
+    // `limit` keeps the most recent task.
+    let recent = taskset::build(&experiment, Some(1)).unwrap();
+    assert_eq!(recent.tasks.len(), 1);
+    assert_eq!(
+        (recent.tasks[0].id.as_str(), recent.tasks[0].order),
+        ("pr-3", 1)
+    );
+
+    // Validation proves the tests fail before and pass after.
+    let mut progress = Vec::new();
+    mpw_eval::trial::validate(
+        &experiment,
+        &mut set,
+        &fixture.data,
+        &fixture.work,
+        &mut |line| {
+            progress.push(line.to_owned());
+        },
+    )
+    .unwrap();
+    assert!(
+        set.tasks
+            .iter()
+            .all(|t| t.validation.is_some_and(|v| v.valid())),
+        "{progress:?}"
+    );
+    set.save(&fixture.data).unwrap();
+    assert_eq!(TaskSet::load(&fixture.data).unwrap(), set);
+    assert_eq!(
+        worktrees(&fixture.repo),
+        1,
+        "validation left a worktree behind"
+    );
+
+    // Run.
+    let ctx = context(&experiment, &fixture);
+    let meta = run::lock(&experiment, &set, &fixture.data).unwrap();
+    assert_eq!(meta.model, "model-x");
+    assert!(meta.cli_versions[0].output.starts_with("git version"));
+    let mut log = Vec::new();
+    let summary = run::execute(&ctx, &set, &Filter::default(), None, &mut |line| {
+        log.push(line.to_owned());
+    })
+    .unwrap();
+    // 2 tasks x 3 runnable conditions x 2 replicates; W is blocked (2 x 2 trials).
+    assert_eq!(summary.ran, 12, "{log:?}");
+    assert_eq!(summary.blocked, 4);
+    assert_eq!(summary.setup_errors, 0, "{log:?}");
+    assert_eq!(
+        worktrees(&fixture.repo),
+        1,
+        "a trial left a worktree behind"
+    );
+
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results.len(), 12);
+    let outcome = |task: &str, condition: &str| -> Vec<Status> {
+        results
+            .iter()
+            .filter(|r| r.task == task && r.condition == condition)
+            .map(|r| r.status)
+            .collect()
+    };
+    assert_eq!(outcome("pr-2", "A"), [Status::Passed, Status::Passed]);
+    assert_eq!(outcome("pr-3", "A"), [Status::Failed, Status::Failed]);
+    assert_eq!(outcome("pr-3", "B"), [Status::Passed, Status::Passed]);
+    assert!(results
+        .iter()
+        .all(|r| r.model == "model-x" && r.effort == "high"));
+    assert!(results.iter().all(|r| r.prompt_sha256.len() == 64));
+    // A and B get the same prompt; only B's worktree carries a context file.
+    let hash = |task: &str, condition: &str| {
+        results
+            .iter()
+            .find(|r| r.task == task && r.condition == condition)
+            .unwrap()
+    };
+    assert_eq!(
+        hash("pr-2", "A").prompt_sha256,
+        hash("pr-2", "B").prompt_sha256
+    );
+    assert_ne!(
+        hash("pr-2", "A").context_sha256,
+        hash("pr-2", "B").context_sha256
+    );
+    assert_eq!(
+        hash("pr-2", "B").context_sha256,
+        hash("pr-3", "B").context_sha256
+    );
+    assert!(hash("pr-2", "A").change.contains("1 file changed"));
+    assert!(fixture.data.join("raw/pr-2.A.r1/prompt.md").exists());
+    assert!(fixture.data.join("raw/pr-2.A.r1/agent.out").exists());
+
+    // Only train trials teach; held-out trials never do.
+    for task in &set.tasks {
+        let learned = fixture
+            .data
+            .join(format!("raw/hooks-L/learned-{}", task.id))
+            .exists();
+        assert_eq!(learned, task.split == Split::Train, "{}", task.id);
+    }
+
+    // Running again repeats nothing.
+    let again = run::execute(&ctx, &set, &Filter::default(), None, &mut |_| {}).unwrap();
+    assert_eq!((again.ran, again.skipped_done), (0, 12));
+
+    // The locked setting cannot change midway.
+    let mut other = experiment.clone();
+    other.effort = "low".into();
+    let err = run::lock(&other, &set, &fixture.data).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("model 'model-x' and effort 'high'"),
+        "{err}"
+    );
+
+    // Report.
+    let (blocked, planned) = run::gaps(&ctx, &set);
+    assert_eq!(blocked["W"], "waiting for MPW-WPX");
+    let bytes = std::fs::read(fixture.data.join(run::RESULTS)).unwrap();
+    let build = || {
+        report::build(&Inputs {
+            experiment: &experiment,
+            set: &set,
+            meta: Some(&meta),
+            results: &results,
+            results_bytes: &bytes,
+            blocked: &blocked,
+            planned: &planned,
+            baseline: "A",
+        })
+    };
+    let report = build();
+    let comparison = report
+        .comparisons
+        .iter()
+        .find(|c| c.condition == "B" && c.scope == Scope::All)
+        .unwrap();
+    assert_eq!(comparison.tasks, 2);
+    assert_eq!(
+        (
+            comparison.mcnemar.only_first,
+            comparison.mcnemar.only_second
+        ),
+        (0, 1)
+    );
+    let a = report
+        .metrics
+        .iter()
+        .find(|m| m.condition == "A" && m.scope == Scope::All)
+        .unwrap();
+    assert_eq!(a.pass_rate, Some(0.5));
+    let text = report::render(&report);
+    assert_eq!(text, report::render(&build()));
+    assert!(text.contains("blocked: waiting for MPW-WPX"));
+    assert!(text.contains("`git --version`"));
+}
+
+#[test]
+fn max_trials_stops_early_and_a_later_run_continues() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into(), "B".into()],
+        ..Filter::default()
+    };
+    let first = run::execute(&ctx, &set, &filter, Some(3), &mut |_| {}).unwrap();
+    assert_eq!(first.ran, 3);
+    let second = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((second.ran, second.skipped_done), (5, 3));
+    assert_eq!(run::read_results(&fixture.data).unwrap().len(), 8);
+}
+
+#[test]
+fn a_broken_trial_is_a_setup_error_not_a_crash_and_is_retried() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    experiment.conditions.get_mut("B").unwrap().prepare =
+        vec![argv(&["git", "apply", "/no/such/patch"])];
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["B".into()],
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((summary.ran, summary.setup_errors), (2, 2));
+    let results = run::read_results(&fixture.data).unwrap();
+    assert!(results
+        .iter()
+        .all(|r| r.status == Status::SetupError && !r.passed));
+    assert!(results[0]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("prepare step 0"));
+    assert_eq!(worktrees(&fixture.repo), 1);
+    // Not counted as done: the next run tries again.
+    let retry = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!(retry.ran, 2);
+}
+
+#[test]
+fn a_test_the_agent_tampered_with_is_overwritten_before_judging() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    // The agent "solves" the task by writing its own, weaker version of the test.
+    let tamper = fixture.patches.join("tamper.patch");
+    std::fs::write(
+        &tamper,
+        "diff --git a/tests/a.pat b/tests/a.pat\nnew file mode 100644\n--- /dev/null\n+++ b/tests/a.pat\n@@ -0,0 +1 @@\n+todo\n",
+    )
+    .unwrap();
+    experiment.agent = argv(&["git", "apply", &tamper.to_string_lossy()]);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        tasks: vec!["pr-2".into()],
+        replicates: vec![1],
+    };
+    run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results[0].status, Status::Failed);
+    // The agent did write the weaker test; the harness judged against the owner's.
+    assert!(
+        results[0].change.contains("1 file changed"),
+        "{:?}",
+        results[0].change
+    );
+}

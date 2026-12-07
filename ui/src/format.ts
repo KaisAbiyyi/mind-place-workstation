@@ -1,92 +1,82 @@
-import type { NeedsYouItem, TaskStatus, Warning } from "./types.ts";
+import type { Translator } from "./i18n.ts";
+import type { TaskStatus, Warning } from "./types.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** A length of time as people say it: `5 min`, `3 h`, `2 d 4 h`. */
-export function formatDuration(ms: number): string {
+/** A length of time as people say it: `5 mnt`, `3 jam`, `2 hr 4 jam`. */
+export function formatDuration(i18n: Translator, ms: number): string {
+  const { t } = i18n;
   const span = Math.max(0, Math.round(ms));
   if (span < MINUTE) {
-    return "under 1 min";
+    return t("time.under1");
   }
   if (span < HOUR) {
-    return `${Math.floor(span / MINUTE)} min`;
+    return t("time.min", { n: Math.floor(span / MINUTE) });
   }
   if (span < DAY) {
     const hours = Math.floor(span / HOUR);
     const minutes = Math.floor((span % HOUR) / MINUTE);
-    return minutes === 0 || hours >= 10 ? `${hours} h` : `${hours} h ${minutes} min`;
+    return minutes === 0 || hours >= 10
+      ? t("time.hour", { n: hours })
+      : t("time.hourMin", { h: hours, m: minutes });
   }
   const days = Math.floor(span / DAY);
   const hours = Math.floor((span % DAY) / HOUR);
-  return hours === 0 ? `${days} d` : `${days} d ${hours} h`;
+  return hours === 0 ? t("time.day", { n: days }) : t("time.dayHour", { d: days, h: hours });
 }
 
 /** How long ago something happened. */
-export function formatAge(since: number, now: number): string {
+export function formatAge(i18n: Translator, since: number, now: number): string {
   const span = now - since;
-  return span < MINUTE ? "just now" : `${formatDuration(span)} ago`;
+  return span < MINUTE ? i18n.t("time.now") : i18n.t("time.ago", { age: formatDuration(i18n, span) });
 }
 
-const STATUS_LABELS: Readonly<Record<TaskStatus, string>> = {
-  backlog: "Backlog",
-  blocked: "Blocked",
-  ready: "Ready",
-  local_gate: "Local gate",
-  owner_gate: "Owner gate",
-  claimed: "Claimed",
-  in_progress: "In progress",
-  review: "In review",
-  done: "Done",
-};
-
-export function statusLabel(status: TaskStatus): string {
-  return STATUS_LABELS[status] ?? status;
+export function statusLabel(i18n: Translator, status: TaskStatus): string {
+  return i18n.t(`status.${status}`);
 }
 
-const KIND_LABELS: Readonly<Record<NeedsYouItem["kind"], string>> = {
-  question: "Question",
-  review: "Review",
-  blocked: "Blocked",
-};
-
-export function kindLabel(kind: NeedsYouItem["kind"]): string {
-  return KIND_LABELS[kind] ?? kind;
-}
-
-/** The sentence for a running-long signal, and a short word for the chip. */
+/** The sentence for a running-long signal, and a short word for the tag. */
 export function describeWarning(
+  i18n: Translator,
   warning: Warning,
   status: TaskStatus,
-): { readonly chip: string; readonly detail: string } {
+): { readonly tag: string; readonly detail: string } {
+  const { t } = i18n;
   switch (warning.code) {
     case "stale_heartbeat":
       return {
-        chip: "Quiet",
-        detail: `No sign of life for ${formatDuration(warning.duration_ms ?? 0)}`,
+        tag: t("warn.stale_heartbeat"),
+        detail: t("warn.stale_heartbeat.detail", { age: formatDuration(i18n, warning.duration_ms ?? 0) }),
       };
     case "slow_in_status":
       return {
-        chip: "Slow",
-        detail: `${formatDuration(warning.duration_ms ?? 0)} ${statusLabel(status).toLowerCase()}, usually under ${formatDuration(warning.baseline_ms ?? 0)}`,
+        tag: t("warn.slow_in_status"),
+        detail: t("warn.slow_in_status.detail", {
+          age: formatDuration(i18n, warning.duration_ms ?? 0),
+          status: statusLabel(i18n, status),
+          baseline: formatDuration(i18n, warning.baseline_ms ?? 0),
+        }),
       };
     case "review_loop":
       return {
-        chip: "Loop",
-        detail: `Changes requested ${warning.count ?? 0} times`,
+        tag: t("warn.review_loop"),
+        detail: t("warn.review_loop.detail", { count: warning.count ?? 0 }),
       };
     default:
-      return { chip: "Check", detail: "Needs a look" };
+      return { tag: t("warn.generic"), detail: t("warn.generic.detail") };
   }
-}
-
-export function plural(count: number, one: string, many: string = `${one}s`): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
 
 /** The project part of a CNF key (`project/kind/slug`). */
 export function projectOf(key: string): string {
   const cut = key.indexOf("/");
   return cut < 0 ? key : key.slice(0, cut);
+}
+
+/** The short code people know a task by: the last part of its key. */
+export function codeOf(key: string): string {
+  const cut = key.lastIndexOf("/");
+  return (cut < 0 ? key : key.slice(cut + 1)).toUpperCase();
 }

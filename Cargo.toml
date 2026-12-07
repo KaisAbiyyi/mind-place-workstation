@@ -5,6 +5,7 @@ members = [
   "crates/mpw-cli",
   "crates/mpw-github",
   "crates/mpw-notify",
+  "crates/mpw-eval",
   "conformance",
 ]
 # The standalone Tauri 2 shell in app/src-tauri is excluded from default workspace

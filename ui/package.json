@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node -e \"import('node:fs').then((fs)=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
-    "verify:exports": "node --input-type=module -e \"import assert from 'node:assert/strict'; import fs from 'node:fs'; assert.equal(fs.existsSync('dist/index.js'), true, 'dist/index.js missing'); assert.equal(fs.existsSync('dist/index.d.ts'), true, 'dist/index.d.ts missing'); assert.equal(fs.existsSync('dist/src'), false, 'unexpected dist/src directory'); assert.equal(fs.existsSync('dist/test'), false, 'unexpected dist/test directory'); const pkg = await import('@mpw/ui'); assert.equal(typeof pkg.mount, 'function'); assert.equal(typeof pkg.createHttpDaemonClient, 'function'); for (const asset of ['mpw.css', 'index.html', 'boot.js']) { assert.equal(fs.existsSync('dist/' + asset), true, asset + ' missing'); }\"",
+    "verify:exports": "node --input-type=module -e \"import assert from 'node:assert/strict'; import fs from 'node:fs'; assert.equal(fs.existsSync('dist/index.js'), true, 'dist/index.js missing'); assert.equal(fs.existsSync('dist/index.d.ts'), true, 'dist/index.d.ts missing'); assert.equal(fs.existsSync('dist/src'), false, 'unexpected dist/src directory'); assert.equal(fs.existsSync('dist/test'), false, 'unexpected dist/test directory'); const pkg = await import('@mpw/ui'); assert.equal(typeof pkg.mount, 'function'); assert.equal(typeof pkg.createHttpDaemonClient, 'function'); for (const asset of ['mpw.css', 'kit/tokens.css', 'kit/primitives.css', 'index.html', 'boot.js']) { assert.equal(fs.existsSync('dist/' + asset), true, asset + ' missing'); }\"",
+    "harness": "npm run build && node scripts/make-harness.mjs",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
