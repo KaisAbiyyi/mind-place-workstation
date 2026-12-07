@@ -99,10 +99,13 @@ fn codex_and_agy_usage_distinguish_missing_counters_from_zero() {
             ..Tokens::default()
         })
     );
+    let missing = parse(Provider::Agy, b"ordinary unstructured output".as_slice());
+    assert_eq!(missing.tokens, None);
     assert_eq!(
-        parse(Provider::Agy, b"ordinary unstructured output".as_slice()).tokens,
-        None
+        serde_json::to_value(missing).unwrap()["missing_usage"],
+        true
     );
+    assert_eq!(serde_json::to_value(usage).unwrap()["missing_usage"], false);
 }
 
 #[test]

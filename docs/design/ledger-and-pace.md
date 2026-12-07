@@ -18,7 +18,7 @@ mencakup berkas hasil kompilasi konteks dan checklist acceptance.
   `result`, termasuk rincian per model dan biaya jika tersedia.
 - `codex exec --json` menjumlahkan usage pada event `turn.completed`.
 - `agy` membaca field usage JSON yang tersedia. Data usage kosong disimpan
-  sebagai `null`, sehingga dapat dibedakan dari token bernilai nol.
+  dengan `tokens: null` dan `missing_usage: true`.
 
 Daemon mengisi ledger dari output runner headless ketika proses keluar.
 Impor manual menggunakan dispatch yang sudah ada. Berkas review opsional

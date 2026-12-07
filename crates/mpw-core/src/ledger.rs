@@ -7,6 +7,7 @@ pub use parser::parse;
 use crate::compiler::GeneratedFile;
 use crate::{MpwError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -53,7 +54,7 @@ impl Tokens {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Usage {
     /// None means the provider did not supply usage. Zero-valued counters remain Some.
     pub tokens: Option<Tokens>,
@@ -62,6 +63,23 @@ pub struct Usage {
     pub by_model: BTreeMap<String, Tokens>,
     pub reported_cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,
+}
+
+impl Serialize for Usage {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut record = serializer.serialize_struct("Usage", 7)?;
+        record.serialize_field("tokens", &self.tokens)?;
+        record.serialize_field("missing_usage", &self.tokens.is_none())?;
+        record.serialize_field("turns", &self.turns)?;
+        record.serialize_field("model", &self.model)?;
+        record.serialize_field("by_model", &self.by_model)?;
+        record.serialize_field("reported_cost_usd", &self.reported_cost_usd)?;
+        record.serialize_field("duration_ms", &self.duration_ms)?;
+        record.end()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
