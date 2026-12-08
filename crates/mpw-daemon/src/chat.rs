@@ -22,9 +22,9 @@ impl Provider {
             Self::Anthropic => (
                 "anthropic",
                 ApiDialect::AnthropicMessages,
-                "ANTHROPIC_API_KEY",
+                "MPW_CHAT_ANTHROPIC_API_KEY",
             ),
-            Self::OpenAi => ("open_ai", ApiDialect::OpenAiChat, "OPENAI_API_KEY"),
+            Self::OpenAi => ("open_ai", ApiDialect::OpenAiChat, "MPW_CHAT_OPENAI_API_KEY"),
         }
     }
 }

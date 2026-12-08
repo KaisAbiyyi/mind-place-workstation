@@ -247,7 +247,7 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
         Some(template.clone()),
     );
     assert_eq!(status, 200, "{history}");
-    assert_eq!(history[0]["version"], 1);
+    let first = history[0]["version"].as_str().unwrap().to_owned();
     assert_eq!(
         operator_request(server.addr, "/v1/operator/templates", &auth, Some(template)).0,
         409
@@ -256,12 +256,19 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
         server.addr,
         "/v1/operator/templates",
         &auth,
-        Some(json!({"project":"demo","previous":1,"text":"Use the newer fixture."})),
+        Some(json!({"project":"demo","previous":first,"text":"Use the newer fixture."})),
     );
     assert_eq!(status, 200, "{history}");
-    assert_eq!(history[1]["previous"], 1);
+    assert_eq!(history[1]["previous"], first);
+    assert_eq!(history[0]["head"], false);
+    assert_eq!(history[1]["head"], true);
+    let log = mpw_core::op_log::read_records(project.root()).unwrap();
+    assert!(
+        log.iter().any(|line| matches!(&line.record,
+        mpw_core::record::CnfRecord::Supersede { supersedes, .. } if supersedes.ends_with(&first)))
+    );
     let request = json!({"task":TASK, "owner":"Browser operator", "runner":"copy-prompt",
-        "template_version":1,"checks":[{"path":"greeting.txt","text":"hello from mpw\n"}]});
+        "template_version":first,"checks":[{"path":"greeting.txt","text":"hello from mpw\n"}]});
     assert_eq!(
         operator_request(
             server.addr,
@@ -286,7 +293,19 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
     let dispatch = session["dispatch"].as_str().unwrap();
     let (_, detail) = operator_request(server.addr, task_path, &auth, None);
     assert_eq!(detail["session"]["dispatch"], dispatch);
+    assert_eq!(detail["copy_prompt"], session["prompt"]);
     assert!(detail["pinned_ruleset"].as_str().is_some());
+    drop(server);
+    let server = Server::start(&project, &[]);
+    let token = fs::read_to_string(project.root().join(".git/mpw-daemon-owner-token")).unwrap();
+    let auth = format!(
+        "Authorization: Bearer {token}\r\nOrigin: http://{}\r\n",
+        server.addr
+    );
+    assert_eq!(
+        operator_request(server.addr, task_path, &auth, None).1["copy_prompt"],
+        session["prompt"]
+    );
     let complete = json!({"task": TASK, "dispatch": dispatch, "summary": "Verified greeting"});
     let (status, error) = operator_request(
         server.addr,
@@ -452,6 +471,16 @@ fn headless_adapters_drive_hook_status_and_claude_stop_blocks_early_finish() {
                 ("CLAUDE_CODE_TEST_SESSION", Path::new("parent-only")),
                 ("CLAUDE_CODE_OAUTH_TOKEN", Path::new("fixture-auth")),
                 ("ANTHROPIC_TEST_TOKEN", Path::new("fixture-token")),
+                ("ANTHROPIC_API_KEY", Path::new("fixture-not-for-runner")),
+                ("OPENAI_API_KEY", Path::new("fixture-not-for-runner")),
+                (
+                    "MPW_CHAT_ANTHROPIC_API_KEY",
+                    Path::new("fixture-not-for-runner"),
+                ),
+                (
+                    "MPW_CHAT_OPENAI_API_KEY",
+                    Path::new("fixture-not-for-runner"),
+                ),
             ],
         );
         let session = project.dispatch(runner);
@@ -684,12 +713,17 @@ fn interactive_pty_survives_client_detach_and_reattach() {
     let tools = tempfile::tempdir().unwrap();
     let provider = provider_fixture(tools.path());
     let project = Project::new();
-    let _server = Server::start(
+    let server = Server::start(
         &project,
         &[
             ("MPW_AGY", &provider),
             ("MPW_FIXTURE_MODE", Path::new("pty_interactive")),
         ],
+    );
+    let token = fs::read_to_string(project.root().join(".git/mpw-daemon-owner-token")).unwrap();
+    let auth = format!(
+        "Authorization: Bearer {token}\r\nOrigin: http://{}\r\n",
+        server.addr
     );
 
     let session = decode(run(
@@ -736,6 +770,12 @@ fn interactive_pty_survives_client_detach_and_reattach() {
             .then_some(chunk)
     });
     assert_eq!(first_chunk["alive"], true);
+    let path = format!("/v1/operator/terminal/{dispatch}");
+    assert_eq!(operator_request(server.addr, &path, "", None).0, 403);
+    assert_eq!(
+        operator_request(server.addr, &path, &auth, None).1["alive"],
+        true
+    );
     assert_eq!(first_chunk["cols"], 100);
     assert_eq!(first_chunk["rows"], 30);
     let offset_after_detach = first_chunk["next_offset"].as_u64().unwrap();
@@ -757,10 +797,13 @@ fn interactive_pty_survives_client_detach_and_reattach() {
     assert_eq!(resized["cols"], 132);
     assert_eq!(resized["rows"], 40);
 
-    let input_reply = decode(run(
-        project.root(),
-        &["daemon", "pty", "input", dispatch, "COMPLETE\r\n"],
-    ));
+    let (code, input_reply) = operator_request(
+        server.addr,
+        "/v1/operator/input",
+        &auth,
+        Some(json!({"dispatch":dispatch, "data":"COMPLETE\r\n"})),
+    );
+    assert_eq!(code, 200, "{input_reply}");
     assert!(input_reply["written"].as_u64().unwrap() >= 9);
 
     let finished = wait_for(|| {
@@ -783,6 +826,10 @@ fn interactive_pty_survives_client_detach_and_reattach() {
         ],
     ));
     assert_eq!(delta["alive"], false);
+    assert_eq!(
+        operator_request(server.addr, &path, &auth, None).1["alive"],
+        false
+    );
     assert!(
         delta["data"].as_str().unwrap().contains("PTY_DONE"),
         "{delta:?}"
@@ -835,7 +882,7 @@ fn claude_codex_and_orca_sessions_persist_and_resume_across_daemon_restart() {
 
         // Restart the daemon to verify persisted session id survives restart before resuming.
         drop(server);
-        let _restarted = Server::start(
+        let restarted = Server::start(
             &project,
             &[
                 (env_var, &provider),
@@ -846,16 +893,18 @@ fn claude_codex_and_orca_sessions_persist_and_resume_across_daemon_restart() {
         assert_eq!(after_restart[0]["provider_session_id"], expected_sid);
         assert_eq!(after_restart[0]["resumable"], true);
 
-        let resumed = decode(run(
-            project.root(),
-            &[
-                "daemon",
-                "resume",
-                dispatch,
-                "--prompt",
-                "finish greeting.txt",
-            ],
-        ));
+        let token = fs::read_to_string(project.root().join(".git/mpw-daemon-owner-token")).unwrap();
+        let auth = format!(
+            "Authorization: Bearer {token}\r\nOrigin: http://{}\r\n",
+            restarted.addr
+        );
+        let (code, resumed) = operator_request(
+            restarted.addr,
+            "/v1/operator/resume",
+            &auth,
+            Some(json!({"dispatch":dispatch, "prompt":"finish greeting.txt"})),
+        );
+        assert_eq!(code, 200, "{resumed}");
         assert_eq!(resumed["dispatch"], dispatch);
         assert_eq!(resumed["provider_session_id"], expected_sid);
         assert_eq!(resumed["resume_count"], 1);

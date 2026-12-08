@@ -493,14 +493,10 @@ impl LlmClient for HttpApiLlmClient {
                 messages.push(json!({ "role": "user", "content": request.prompt }));
                 let mut payload = json!({
                     "model": model,
-                    "max_tokens": self.max_tokens,
+                    "max_completion_tokens": self.max_tokens,
                     "messages": messages,
                 });
                 if let Some(effort) = &self.effort {
-                    if let Some(fields) = payload.as_object_mut() {
-                        fields.remove("max_tokens");
-                    }
-                    payload["max_completion_tokens"] = json!(self.max_tokens);
                     payload["reasoning_effort"] = json!(effort);
                 }
                 if let Some(schema) = &request.json_schema {

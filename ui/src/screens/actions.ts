@@ -1,10 +1,11 @@
-import type { DomNode } from "../dom.ts";
+import type { DomEvent, DomNode } from "../dom.ts";
+import { statusLabel } from "../format.ts";
 import { button } from "../kit/primitives.ts";
 import type { OperatorClient, OperatorTask, PaceWarning, PromptVersion, TaskDetail, TaskMode, TaskRunner } from "../types.ts";
 import type { Env } from "./common.ts";
 
 /** Keep the open form, finite scrollback and credential in memory across board refreshes. */
-export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, refresh: () => void) {
+export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, refresh: () => void, layout: () => void) {
   const { h } = env.dom;
   const { t, number } = env.i18n;
   const root = h("section", { class: "mpw-actions" });
@@ -13,6 +14,8 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
   const pace = h("div", { class: "mpw-stack" });
   let task = initial;
   let open = false;
+  let screen = false;
+  let trigger: DomNode | undefined;
   let dead = false;
   let revision = 0;
   let busy = false;
@@ -22,6 +25,7 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
   let quota: readonly PaceWarning[] = [];
   let versions: readonly PromptVersion[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const act = (label: string, onClick: () => void, primary = false) =>
     button(env.dom, { label, variant: primary ? "primary" : "ghost", onClick });
@@ -36,10 +40,12 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
   function cancelPanel(): void {
     revision += 1;
     if (timer !== undefined) clearTimeout(timer);
+    if (resumeTimer !== undefined) clearTimeout(resumeTimer);
     token = "";
     prompt = null;
     busy = false;
     open = false;
+    screen = false;
   }
 
   function execute(operation: (active: () => boolean) => Promise<void>): void {
@@ -103,8 +109,8 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
     const templateOptions = (version = "") => {
       template.replaceChildren(
         h("option", { attrs: { value: "" } }, t("action.noTemplate")),
-        ...[...versions].reverse().map((item) => h("option", { attrs: { value: String(item.version) } },
-          t("action.templateVersion", { number: number(item.version) }))),
+        ...[...versions].reverse().map((item) => h("option", { attrs: { value: item.version } },
+          t("action.templateVersion", { number: item.version.slice(-8) }))),
       );
       template.value = version;
       templateText.value = versions.find((item) => String(item.version) === version)?.text ?? "";
@@ -115,7 +121,9 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
     templateOptions();
     editor.append(h("summary", {}, t("action.templates")), field(t("action.templates"), template),
       field(t("action.templates"), templateText), act(t("action.saveTemplate"), () => execute(async (active) => {
-        const saved = await api.saveTemplate(token, task.project, versions.at(-1)?.version ?? null, templateText.value);
+        const selected = versions.find((item) => item.version === template.value);
+        const head = selected?.head ? selected : versions.filter((item) => item.head).at(-1);
+        const saved = await api.saveTemplate(token, task.project, head?.version ?? null, templateText.value);
         if (!active()) return;
         versions = saved;
         templateOptions(String(saved.at(-1)?.version ?? ""));
@@ -133,6 +141,9 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
       field(t("action.owner"), owner), field(t("action.runner"), runner), modeSlot,
       field(t("action.source"), source), pace, editor, checks,
       act(t("action.dispatch"), () => execute(async (active) => {
+        if (templateText.value !== (versions.find((item) => item.version === template.value)?.text ?? "")) {
+          throw new Error(t("action.templateDirty"));
+        }
         const selected = runner.value as TaskRunner;
         const account = source.value.trim();
         const configurable = selected === "claude" || selected === "codex";
@@ -143,10 +154,14 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
           ...(account === "" ? {} : { source: account }),
           ...(configurable && model.value.trim() ? { model: model.value.trim() } : {}),
           ...(configurable && effort.value ? { effort: effort.value } : {}),
-          ...(template.value ? { template_version: Number(template.value) } : {}),
+          ...(template.value ? { template_version: template.value } : {}),
         });
         if (!active()) return;
         prompt = result.prompt;
+        task = { ...task, status: "claimed" };
+        screen = true;
+        draw();
+        layout();
         refresh();
         await loadActivity(active);
         if (active()) showPace(account || selected, result.pace_warnings);
@@ -154,13 +169,26 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
     );
   }
 
-  function terminal(dispatch: string, alive: boolean, interactive: boolean): DomNode[] {
+  function terminal(dispatch: string, alive: boolean, interactive: boolean, onExit: () => void): DomNode[] {
     let offset = 0;
     const id = revision;
     const outputId = ++terminalRevision;
     const decoder = new TextDecoder();
+    let running = alive;
+    let trailing = "";
     const display = h("pre", { class: "mpw-terminal", attrs: { tabindex: 0, "aria-label": t("action.terminal") } });
     const line = input("text");
+    const keys: Readonly<Record<string, string>> = {
+      ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D", Escape: "\x1b",
+    };
+    const forwardKey = (event: DomEvent) => {
+      const data = keys[event.key ?? ""];
+      if (!running || !interactive || data === undefined) return;
+      event.preventDefault();
+      execute(async () => { await api.input(token, dispatch, data); });
+    };
+    line.addEventListener("keydown", forwardKey);
+    display.addEventListener("keydown", forwardKey);
     const controls = h("div", { class: "mpw-stack" }, field(t("action.input"), line),
       act(t("action.send"), () => execute(async () => {
         await api.input(token, dispatch, `${line.value}\r`);
@@ -173,17 +201,27 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
         if (dead || id !== revision || outputId !== terminalRevision) return;
         offset = chunk.next_offset;
         const bytes = Uint8Array.from(atob(chunk.data_base64), (char) => char.charCodeAt(0));
-        const text = decoder.decode(bytes, { stream: chunk.alive });
+        const text = trailing + decoder.decode(bytes, { stream: chunk.alive });
+        const plain = text.replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~]|[ -/]*[@-Z\\\x60-~])/g, "");
+        const partial = plain.lastIndexOf("\x1b");
+        trailing = chunk.alive && partial >= 0 ? plain.slice(partial, partial + 2048) : "";
+        const output = (partial >= 0 ? plain.slice(0, partial) : plain).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
         const previous = chunk.truncated ? `${t("action.truncated")}\n` : display.textContent ?? "";
-        display.textContent = (previous + text.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")).slice(-32768);
+        const atEnd = (display.scrollHeight ?? 0) - (display.scrollTop ?? 0) <= (display.clientHeight ?? 0) + 2;
+        display.textContent = (previous + output).slice(-32768);
+        if (atEnd && display.scrollHeight !== undefined) display.scrollTop = display.scrollHeight;
+        const exited = running && !chunk.alive;
+        running = chunk.alive;
         if (!chunk.alive) controls.replaceChildren();
+        if (exited) onExit();
         if (chunk.alive || bytes.length > 0) timer = setTimeout(() => void read(), chunk.alive ? 1000 : 0);
       } catch (error) {
         if (!dead && id === revision && outputId === terminalRevision) message.textContent = t("action.failure", { message: String(error) });
       }
     };
     void read();
-    return alive && interactive ? [display, controls] : [display];
+    return [h("details", { attrs: { open: "" } }, h("summary", {}, t("action.terminal")),
+      display, alive && interactive ? controls : null)];
   }
 
   function facts(value: OperatorTask): DomNode {
@@ -208,19 +246,38 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
     const value = await api.task(token, task.key);
     if (!active()) return;
     const session = value.session;
+    if (value.status != null) task = { ...task, status: value.status };
+    prompt = value.copy_prompt ?? prompt;
     if (timer !== undefined) clearTimeout(timer);
-    const content: DomNode[] = [facts(value)];
+    if (resumeTimer !== undefined) clearTimeout(resumeTimer);
+    const content: DomNode[] = [];
+    const reviewPanel: DomNode[] = [facts(value)];
     if (session) {
       content.push(h("p", { class: "mpw-meta" }, `${t("action.worktree")} · ${session.worktree}`));
       if (session.note) content.push(h("p", { class: "mpw-meta" }, session.note));
-      if (session.runner !== "copy-prompt") content.push(...terminal(session.dispatch, session.pty_alive, session.mode === "pty"));
-      if (session.resumable && task.status !== "review") {
-        content.push(act(t("action.resume"), () => execute(async (current) => {
+      const resume = h("div");
+      const offerResume = (resumable: boolean) => {
+        resume.replaceChildren(...(resumable && task.status !== "review" && task.status !== "done" ? [act(t("action.resume"), () => execute(async (current) => {
           await api.resume(token, session.dispatch);
-          if (current()) await loadActivity(current);
-        })));
-      }
-      if (task.status !== "review") {
+          if (current()) { await loadActivity(current); refresh(); }
+        }))] : []));
+      };
+      const checkResume = (remaining = 10) => {
+        if (!active()) return;
+        void api.task(token, task.key).then((next) => {
+          if (!active()) return;
+          if (next.session?.dispatch === session.dispatch && next.session.resumable) offerResume(true);
+          else if (remaining > 0 && next.status !== "review" && next.status !== "done") {
+            resumeTimer = setTimeout(() => checkResume(remaining - 1), 500);
+          }
+        }).catch((error: unknown) => {
+          if (active()) message.textContent = t("action.failure", { message: String(error) });
+        });
+      };
+      if (session.runner !== "copy-prompt") content.push(...terminal(session.dispatch, session.pty_alive, session.mode === "pty", checkResume));
+      offerResume(session.resumable);
+      content.push(resume);
+      if (task.status !== "review" && task.status !== "ready" && task.status !== "done") {
         const summary = textarea();
         content.push(field(t("action.summary"), summary), act(t("action.submit"), () => execute(async (current) => {
           await api.done(token, task.key, session.dispatch, summary.value.trim());
@@ -232,9 +289,7 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
           refresh();
         }), true));
       }
-    } else if (task.status === "ready") {
-      content.push(dispatchForm());
-    } else {
+    } else if (task.status !== "ready") {
       content.push(h("p", { class: "mpw-meta" }, t("action.noSession")));
     }
     if (prompt !== null) {
@@ -251,15 +306,29 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
       if (value.review_prompt && value.pr) {
         const review = textarea(value.review_prompt);
         review.setAttribute("readonly", "");
-        content.push(field(t("action.reviewPrompt", { head: value.pr.head.slice(0, 12) }), review),
+        reviewPanel.push(field(t("action.reviewPrompt", { head: value.pr.head.slice(0, 12) }), review),
           act(t("action.copy"), () => execute(async (current) => {
             await navigator.clipboard.writeText(review.value);
             if (current()) message.textContent = t("action.copied");
           })));
       }
-      content.push(h("p", { class: "mpw-meta" }, t("action.reviewNote")));
+      reviewPanel.push(h("p", { class: "mpw-meta" }, t("action.reviewNote")));
     }
-    body.replaceChildren(...content);
+    if (task.status === "ready" && !screen) content.push(dispatchForm());
+    if (screen) {
+      const status = task.status === null ? "" : statusLabel(env.i18n, task.status);
+      const acceptance = task.acceptance.length === 0 ? null : h("div", { class: "mpw-stack" },
+        h("h3", { class: "ui2-h3" }, t("detail.acceptance")),
+        h("ul", {}, ...task.acceptance.map((check) => h("li", {}, check.text))));
+      body.replaceChildren(h("div", { class: "mpw-session-grid" },
+        h("aside", { class: "mpw-stack", attrs: { "aria-label": t("action.sessionTitle") } },
+          h("p", { class: "mpw-meta" }, task.project), h("p", {}, task.title), h("p", { class: "mpw-meta" }, status)),
+        h("div", { class: "mpw-stack" }, ...content),
+        h("aside", { class: "mpw-stack", attrs: { "aria-label": t("action.review") } }, acceptance, ...reviewPanel),
+      ));
+    } else {
+      body.replaceChildren(...content);
+    }
   }
 
   function draw(): void {
@@ -268,8 +337,9 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
     const actionable = task.status === "ready" || task.status === "review" || task.status === "claimed"
       || task.status === "in_progress" || task.status === "done";
     if (!open) {
-      root.replaceChildren(...(actionable ? [act(t(label), () => {
+      trigger = act(t(label), () => {
         open = true;
+        screen = task.status !== "ready";
         const secret = input("password");
         body.replaceChildren(field(t("action.token"), secret), act(t("action.unlock"), () => execute(async (active) => {
           token = secret.value.trim();
@@ -283,19 +353,44 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
           await loadActivity(active);
         }), true));
         draw();
+        layout();
         secret.focus();
-      }, true)] : []));
+      }, true);
+      root.replaceChildren(...(actionable ? [trigger] : []));
     } else {
-      root.replaceChildren(body, message, act(t("action.close"), () => {
+      const close = () => {
         cancelPanel();
         draw();
-      }));
+        layout();
+        trigger?.focus();
+      };
+      const keys = (event: DomEvent) => {
+        if (event.defaultPrevented) return;
+        if (event.key === "Escape") { event.preventDefault(); close(); }
+        if (event.key !== "Tab" || screen) return;
+        const controls = Array.from(root.querySelectorAll?.("button, input, select, textarea, summary") ?? []);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if ((event.shiftKey ? first : last) === event.target) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      };
+      const panel = h("section", { class: screen ? "mpw-session" : "mpw-dispatch-dialog",
+        attrs: { role: screen ? "region" : "dialog", "aria-modal": screen ? undefined : "true", "aria-labelledby": "mpw-action-title" },
+        on: { keydown: keys } },
+        h("header", { class: "mpw-stack" },
+          h("h2", { class: "ui2-h2", attrs: { id: "mpw-action-title" } }, t(screen ? "action.sessionTitle" : "action.work")),
+          h("p", { class: "mpw-meta" }, task.title)),
+        body, message, h("footer", { class: "mpw-row-tags" }, act(t("action.close"), close)));
+      root.replaceChildren(screen ? panel : h("div", { class: "mpw-dialog-scrim" }, panel));
     }
   }
 
   draw();
   return {
     node: root,
+    get sessionView() { return screen; },
     update(detail: TaskDetail) {
       if (detail.status === task.status) return;
       task = detail;

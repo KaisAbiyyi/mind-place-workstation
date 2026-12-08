@@ -7,6 +7,8 @@
 
 export interface DomEvent {
   preventDefault(): void;
+  readonly defaultPrevented?: boolean;
+  readonly target?: unknown;
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
@@ -15,6 +17,7 @@ export interface DomEvent {
 }
 
 export interface DomNode {
+  readonly tagName?: string;
   className: string;
   textContent: string | null;
   setAttribute(name: string, value: string): void;
@@ -24,6 +27,11 @@ export interface DomNode {
   removeEventListener(type: string, listener: (event: DomEvent) => void): void;
   /** Moves keyboard focus here. */
   focus(): void;
+  contains?(node: DomNode): boolean;
+  querySelectorAll?(selector: string): ArrayLike<DomNode>;
+  scrollTop?: number;
+  readonly scrollHeight?: number;
+  readonly clientHeight?: number;
   click(): unknown;
   getAttribute(name: string): string | null;
   /** The first descendant matching `[name="value"]`, or `null`. */

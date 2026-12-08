@@ -51,7 +51,7 @@ pub struct DispatchRequest {
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
-    pub template_version: Option<u32>,
+    pub template_version: Option<String>,
     #[serde(default)]
     pub mode: SessionMode,
     #[serde(default)]
@@ -362,6 +362,7 @@ impl Runtime {
         let ruleset = index.effective_ruleset(&task.project, Some(&task.key))?;
         let template = request
             .template_version
+            .as_deref()
             .map(|version| self.prompt_template(&task.project, version))
             .transpose()?;
         let compiled = compile(
@@ -437,6 +438,9 @@ impl Runtime {
                 None => encode(&gate.checks)?,
             };
             let context_hash = ledger::context_hash(&compiled.files, &context_bytes);
+            if request.runner == RunnerKind::CopyPrompt {
+                save(&self.copy_prompt_path(id), prompt.as_bytes())?;
+            }
             let session = Session {
                 task: task.key.clone(),
                 runner: request.runner,
@@ -876,6 +880,30 @@ impl Runtime {
         lock.try_lock()
             .map_err(|_| MpwError::NotClaimable("a runner still owns this task worktree".into()))?;
         Ok(lock)
+    }
+
+    fn copy_prompt_path(&self, dispatch: &str) -> PathBuf {
+        self.project
+            .join(STATE_DIR)
+            .join(format!("{dispatch}.prompt.txt"))
+    }
+
+    pub(crate) fn copy_prompt(&self, dispatch: &str) -> Result<Option<String>> {
+        if !valid_dispatch(dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        let path = self.copy_prompt_path(dispatch);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !meta.is_symlink() => {
+                let bytes = read_bounded(File::open(path).map_err(unavailable)?, 1024 * 1024)?;
+                String::from_utf8(bytes).map(Some).map_err(unavailable)
+            }
+            Ok(_) => Err(MpwError::ContractViolation(
+                "expected a regular prompt file".into(),
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(unavailable(error)),
+        }
     }
 
     pub(crate) fn hook(&self, token: &str, request: HookRequest) -> Result<Value> {

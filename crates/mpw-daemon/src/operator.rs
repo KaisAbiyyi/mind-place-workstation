@@ -25,16 +25,31 @@ impl Runtime {
         let in_review = state
             .as_ref()
             .is_some_and(|state| state.status == TaskStatus::Review);
+        let status = state.as_ref().map(|state| state.status.as_str());
         let current = state.and_then(|state| state.dispatch);
         let current_id = current.as_ref().map(DispatchId::as_str);
         let sessions = self.sessions()?;
-        let session =
+        let current_session =
             sessions.as_array().into_iter().flatten().find(|session| {
                 session["task"] == task && session["dispatch"].as_str() == current_id
             });
+        let copy_prompt = match (current_session, current_id) {
+            (Some(session), Some(id)) if session["runner"] == "copy-prompt" && !in_review => {
+                self.copy_prompt(id)?
+            }
+            _ => None,
+        };
         let events = claims.events(task)?;
         let latest =
             current.or_else(|| events.iter().rev().find_map(|event| event.dispatch.clone()));
+        let session = current_session.or_else(|| {
+            let latest = latest.as_ref()?.as_str();
+            sessions.as_array()?.iter().find(|session| {
+                session["dispatch"] == latest
+                    && session["task"] == task
+                    && session["resumable"] == true
+            })
+        });
         let dispatch = latest
             .as_ref()
             .map(|id| claims.dispatch(id))
@@ -102,6 +117,8 @@ impl Runtime {
             .count();
         Ok(json!({
             "session": session,
+            "status": status,
+            "copy_prompt": copy_prompt,
             "checkpoint": claims.checkpoints(task)?.last().map(|checkpoint| &checkpoint.note),
             "pinned_ruleset": dispatch.map(|dispatch| dispatch.ruleset_hash),
             "reworks": reworks,

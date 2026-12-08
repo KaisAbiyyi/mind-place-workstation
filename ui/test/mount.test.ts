@@ -286,7 +286,11 @@ test("project chat sends the selected provider, model and effort through the dae
     }
     return Response.json(["open_ai"]);
   });
-  const { root, handle } = await mounted({ ...fakeClient().client, operator: transport.operator! });
+  let tick = 0;
+  const { root, handle, doc } = await mounted({
+    ...fakeClient().client, operator: transport.operator!,
+    project: async () => { tick += 1; return { ...projectView(), generated_at_ms: NOW + tick, name: tick < 4 ? "Demo" : "Demo renamed" }; },
+  }, { refreshMs: 20 });
   root.byFid("home-project:demo").click();
   await settle();
   const click = (label: string) => root.byTag("button").find((node) => node.text() === label)!.click();
@@ -295,7 +299,13 @@ test("project chat sends the selected provider, model and effort through the dae
   await settle();
   Object.assign(root.byTag("input")[0]!, { value: "fixture-small" });
   Object.assign(root.byTag("select")[1]!, { value: "high" });
-  Object.assign(root.byTag("textarea")[0]!, { value: "Summarize the example." });
+  const draft = root.byTag("textarea")[0]!;
+  Object.assign(draft, { value: "Summarize the example." });
+  draft.focus();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.ok(tick >= 4);
+  assert.equal(root.byTag("textarea")[0], draft);
+  assert.equal(doc.activeElement, draft);
   click("Kirim pesan");
   await settle();
   assert.deepEqual(requests, [{ project: "demo", provider: "open_ai", model: "fixture-small",
@@ -317,7 +327,8 @@ test("operator controls dispatch a task and submit it for review", async () => {
     operator: {
       task: async (token) => {
         assert.equal(token, "test-operator");
-        return { session: status === "ready" ? null : session, checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null };
+        return { session: status === "ready" ? null : session, copy_prompt: status === "claimed" ? "Work on the fixture." : null,
+          checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null };
       },
       pace: async () => [],
       templates: async () => [],
@@ -344,6 +355,7 @@ test("operator controls dispatch a task and submit it for review", async () => {
   row(root, "data-task", "demo/task/running").click();
   await settle();
   click("Kerjakan");
+  assert.equal(root.byAttr("role", "dialog").length, 1);
   Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
   click("Hubungkan");
   await settle();
@@ -352,10 +364,19 @@ test("operator controls dispatch a task and submit it for review", async () => {
   click("Mulai dispatch");
   await settle();
   assert.deepEqual(observed, { task: "demo/task/running", owner: "Alvin", runner: "copy-prompt", mode: "headless", checks: [{ path: "fixture.txt" }] });
+  assert.equal(root.byAttr("role", "dialog").length, 0);
+  assert.match(root.text(), /Sesi agent/);
+  assert.match(root.text(), /Salin prompt/);
+  click("Tutup");
+  click("Buka sesi");
+  Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+  click("Hubungkan");
+  await settle();
   assert.match(root.text(), /Salin prompt/);
   Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
   click("Ajukan review");
   await settle();
+  click("Tutup");
   assert.equal(root.byAttr("aria-current", "step")[0]?.attributes["data-step"], "review");
   assert.doesNotMatch(root.text(), /Ajukan review/);
   handle.destroy();

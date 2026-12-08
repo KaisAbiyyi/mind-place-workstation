@@ -192,7 +192,9 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   }
 
   const onKey = (event: DomEvent): void => {
-    if (event.key === "Escape" && parentOf(view) !== null) {
+    const tag = doc.activeElement?.tagName?.toLowerCase();
+    if (event.key === "Escape" && !event.defaultPrevented && tag !== "input" && tag !== "textarea"
+      && tag !== "select" && parentOf(view) !== null) {
       event.preventDefault();
       goUp();
     }
@@ -249,7 +251,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
           return;
         }
         project = value;
-        next = JSON.stringify([value.view, value.lanes, value.budget]);
+        const { generated_at_ms: _generated, ...stableView } = value.view;
+        next = JSON.stringify([stableView, value.lanes, value.budget]);
       } else {
         let value: TaskDetail | null = null;
         try {
@@ -463,10 +466,10 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     if (view.name === "task" && detail !== null) {
       if (detail.value === null) return [notFound(e)];
       if (client.operator !== undefined) {
-        actions ??= taskActions(e, detail.value, client.operator, () => void load());
+        actions ??= taskActions(e, detail.value, client.operator, () => void load(), render);
         actions.update(detail.value);
       }
-      return renderTask(e, detail.value, actions?.node);
+      return actions?.sessionView ? [actions.node] : renderTask(e, detail.value, actions?.node);
     }
     return [];
   }
@@ -512,6 +515,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return;
     }
     const keepFid = activeFid();
+    const active = doc.activeElement;
     const top = view.name === "home" || view.name === "projects";
     const section = view.name === "home" ? "home" : "projects";
     const chrome = [
@@ -544,6 +548,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         pending = { kind: "keep" };
       }
       target?.focus();
+    } else if (active && root.contains?.(active)) {
+      active.focus();
     } else if (keepFid !== null) {
       root.querySelector(`[data-fid="${keepFid}"]`)?.focus();
     }

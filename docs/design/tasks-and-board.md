@@ -161,25 +161,28 @@ task. Browser meminta token operator lokal dari `.git/mpw-daemon-owner-token`
 dan memegangnya di memori selama panel terbuka. Jalur `/v1/operator/` menerima
 aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
 
-- **Kerjakan** membuka pilihan runner, mode sesi, model dan effort untuk Claude
-  atau Codex, akun kuota, dan pemeriksaan file. Gunakan `[{"path":"hasil.txt"}]`
-  sebagai contoh pemeriksaan keberadaan. Tambahkan `text` untuk perbandingan
-  isi persis. Peringatan pace tampil tanpa menghentikan dispatch.
-- **Buka sesi** menampilkan worktree dan output. Sesi PTY aktif menerima input
-  per baris. Runner yang sudah berhenti dapat dilanjutkan apabila daemon
+- **Kerjakan** membuka dialog pilihan runner, mode sesi, model dan effort
+  untuk Claude atau Codex, akun kuota, dan pemeriksaan file. Isi path relatif
+  untuk memeriksa keberadaan. Opsi pencocokan isi memeriksa seluruh file.
+  Peringatan pace tampil tanpa menghentikan dispatch.
+- **Buka sesi** menampilkan layar sesi dengan konteks task, terminal, dan panel
+  review. Sesi PTY aktif menerima input per baris, tombol panah, dan Escape.
+  Prompt salinan untuk dispatch aktif bisa dibuka kembali memakai token
+  operator, termasuk setelah daemon restart. Runner yang sudah berhenti dapat dilanjutkan apabila daemon
   menandainya resumable. **Ajukan review** menerapkan fencing dan checklist
   yang sama dengan perintah worker.
 - **Review** menampilkan checkpoint, ruleset yang dipin, rework, ledger, dan
   PR/CI yang tersedia pada mirror. Jika mirror memiliki PR, prompt reviewer
   menggunakan SHA head yang dilaporkan mirror. Review independen dan
   penyelesaian task tetap memakai alur reviewer di luar panel.
-- **Template prompt proyek** menambahkan versi ke rantai lokal
-  `.mindplace/prompt-templates/<proyek>.json`. Dispatch dapat memilih satu
-  versi tertentu sebagai instruksi tambahan. Pemeriksaan acceptance tetap
-  berasal dari dispatch.
+- **Template prompt proyek** menyimpan setiap versi sebagai node CNF
+  `kind: artifact` dengan relasi `supersedes` di `.mindplace/log/`. Dispatch
+  memilih satu versi tertentu sebagai instruksi tambahan. Pemeriksaan
+  acceptance berasal dari dispatch.
 - **Chat proyek** mengirim percakapan yang diketik operator ke API Anthropic
-  atau OpenAI. Daemon memakai `ANTHROPIC_API_KEY` atau `OPENAI_API_KEY` dari
-  environment dan menampilkan pilihan provider yang tersedia. Operator memilih
+  atau OpenAI. Daemon memakai `MPW_CHAT_ANTHROPIC_API_KEY` atau
+  `MPW_CHAT_OPENAI_API_KEY` dari environment dan menampilkan provider yang
+  tersedia. Kredensial chat hanya dibaca oleh klien HTTP daemon. Operator memilih
   model dan effort. Input chat dan jawaban berada di memori selama tampilan
   dibuka. Dispatch dan alur review dapat dijalankan secara terpisah dari chat.
 

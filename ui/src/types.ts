@@ -204,7 +204,7 @@ export interface TaskDispatch {
   readonly source?: string;
   readonly model?: string;
   readonly effort?: string;
-  readonly template_version?: number;
+  readonly template_version?: string;
 }
 
 export interface OperatorSession {
@@ -221,6 +221,8 @@ export interface OperatorSession {
 }
 
 export interface OperatorTask {
+  readonly status?: TaskStatus | null;
+  readonly copy_prompt?: string | null;
   readonly session: OperatorSession | null;
   readonly checkpoint: string | null;
   readonly pinned_ruleset: string | null;
@@ -249,7 +251,7 @@ export interface OperatorClient {
   resume(token: string, dispatch: string): Promise<unknown>;
   done(token: string, task: string, dispatch: string, summary: string): Promise<unknown>;
   templates(token: string, project: string): Promise<readonly PromptVersion[]>;
-  saveTemplate(token: string, project: string, previous: number | null, text: string): Promise<readonly PromptVersion[]>;
+  saveTemplate(token: string, project: string, previous: string | null, text: string): Promise<readonly PromptVersion[]>;
 }
 
 export type ChatProvider = "anthropic" | "open_ai";
@@ -269,8 +271,9 @@ export interface ProjectChatClient {
 }
 
 export interface PromptVersion {
-  readonly version: number;
-  readonly previous: number | null;
+  readonly version: string;
+  readonly previous: string | null;
+  readonly head: boolean;
   readonly text: string;
 }
 export type Locale = "id" | "en";

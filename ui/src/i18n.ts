@@ -11,6 +11,7 @@ import type { Locale } from "./types.ts";
 const ID = {
   "action.work": "Kerjakan",
   "action.session": "Buka sesi",
+  "action.sessionTitle": "Sesi agent",
   "action.review": "Review",
   "action.token": "Token operator daemon",
   "action.unlock": "Hubungkan",
@@ -61,6 +62,7 @@ const ID = {
   "action.noTemplate": "Tanpa template",
   "action.templateVersion": "Versi {number}",
   "action.saveTemplate": "Simpan versi baru",
+  "action.templateDirty": "Simpan perubahan template sebelum memulai dispatch.",
   "chat.open": "Chat proyek",
   "chat.prompt": "Pesan",
   "chat.send": "Kirim pesan",
@@ -261,6 +263,7 @@ export type MessageKey = Base<FullKey>;
 const EN: Record<FullKey, string> = {
   "action.work": "Work on task",
   "action.session": "Open session",
+  "action.sessionTitle": "Agent session",
   "action.review": "Review",
   "action.token": "Daemon operator token",
   "action.unlock": "Connect",
@@ -311,6 +314,7 @@ const EN: Record<FullKey, string> = {
   "action.noTemplate": "No template",
   "action.templateVersion": "Version {number}",
   "action.saveTemplate": "Save new version",
+  "action.templateDirty": "Save template changes before starting the dispatch.",
   "chat.open": "Project chat",
   "chat.prompt": "Message",
   "chat.send": "Send message",

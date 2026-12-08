@@ -46,6 +46,8 @@ export class FakeNode implements DomNode {
   }
 
   replaceChildren(...nodes: unknown[]): void {
+    const active = this.doc.activeElement;
+    if (active && active !== this && this.contains(active)) this.doc.activeElement = null;
     this.children = [];
     this.append(...nodes);
   }
@@ -64,6 +66,10 @@ export class FakeNode implements DomNode {
 
   focus(): void {
     this.doc.activeElement = this;
+  }
+
+  contains(node: DomNode): boolean {
+    return this.all().some((candidate) => candidate === node);
   }
 
   /** Dispatches an event and reports whether the page's default action was prevented. */
