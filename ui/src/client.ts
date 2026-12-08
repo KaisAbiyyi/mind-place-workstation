@@ -65,6 +65,11 @@ export function createHttpDaemonClient(
   }
 
   const operator: OperatorClient = {
+    chat: {
+      providers: (token) => getJson("/v1/operator/chat", token),
+      start: (token, request) => getJson("/v1/operator/chat", token, request),
+      result: (token, id) => getJson(`/v1/operator/chat/${encodeURIComponent(id)}`, token),
+    },
     task: (token, key) => getJson(`/v1/operator/task/${key.split("/").map(encodeURIComponent).join("/")}`, token),
     pace: (token) => getJson("/v1/operator/pace", token),
     dispatch: (token, request) => getJson("/v1/operator/dispatch", token, request),

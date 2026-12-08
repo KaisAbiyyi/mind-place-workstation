@@ -177,6 +177,11 @@ aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
   `.mindplace/prompt-templates/<proyek>.json`. Dispatch dapat memilih satu
   versi tertentu sebagai instruksi tambahan. Pemeriksaan acceptance tetap
   berasal dari dispatch.
+- **Chat proyek** mengirim percakapan yang diketik operator ke API Anthropic
+  atau OpenAI. Daemon memakai `ANTHROPIC_API_KEY` atau `OPENAI_API_KEY` dari
+  environment dan menampilkan pilihan provider yang tersedia. Operator memilih
+  model dan effort. Input chat dan jawaban berada di memori selama tampilan
+  dibuka. Dispatch dan alur review dapat dijalankan secara terpisah dari chat.
 
 ## Halaman utama
 

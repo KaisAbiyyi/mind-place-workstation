@@ -8,6 +8,7 @@ import { LANE_ORDER, projectIntro, renderBoard, type LaneState } from "./screens
 import { renderRules, rulesIntro, type RulesState } from "./screens/rules.ts";
 import { notFound, renderTask } from "./screens/task.ts";
 import { taskActions } from "./screens/actions.ts";
+import { projectChat } from "./screens/chat.ts";
 import type {
   DaemonClient,
   HomeView,
@@ -85,6 +86,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   let pending: Focus = { kind: "keep" };
   let timer: ReturnType<typeof setInterval> | undefined;
   let actions: ReturnType<typeof taskActions> | undefined;
+  let chat: ReturnType<typeof projectChat> | undefined;
   /** The element that opened the next view, per view, so going back returns focus to it. */
   const triggers = new Map<string, string>();
   const names = new Map<string, string>();
@@ -152,6 +154,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   function move(next: View, focus: Focus): void {
     actions?.destroy();
     actions = undefined;
+    chat?.destroy();
+    chat = undefined;
     view = next;
     pending = focus;
     failure = null;
@@ -491,7 +495,11 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
               render();
             },
           });
-    return [...(tab === "tasks" ? projectIntro(e, state.view) : rulesIntro(e, state.view)), sub, ...content];
+    if (tab === "tasks" && client.operator?.chat) {
+      chat ??= projectChat(e, state.view.id, client.operator.chat);
+    }
+    return [...(tab === "tasks" ? projectIntro(e, state.view) : rulesIntro(e, state.view)), sub,
+      tab === "tasks" ? chat?.node : null, ...content];
   }
 
   function activeFid(): string | null {
@@ -557,6 +565,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     }
     disposed = true;
     actions?.destroy();
+    chat?.destroy();
     generation += 1;
     if (timer !== undefined) {
       clearInterval(timer);
@@ -575,6 +584,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       locale = next;
       actions?.destroy();
       actions = undefined;
+      chat?.destroy();
+      chat = undefined;
       i18n = createTranslator(locale, options.messages);
       pending = { kind: "keep" };
       render();

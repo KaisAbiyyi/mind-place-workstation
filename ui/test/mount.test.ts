@@ -274,6 +274,37 @@ test("a read-only client has no operator controls", async () => {
   assert.doesNotMatch(root.text(), /Kerjakan task ini|Salin prompt|Chat dengan agent|Rencanakan dengan planner/);
 });
 
+test("project chat sends the selected provider, model and effort through the daemon client", async () => {
+  const requests: unknown[] = [];
+  const transport = createHttpDaemonClient("http://127.0.0.1:7474", async (url, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture");
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/chat/job")) return Response.json({ status: "done", text: "<b>Plain text answer</b>" });
+    if (init?.method === "POST") {
+      requests.push(JSON.parse(String(init.body)));
+      return Response.json({ id: "job" });
+    }
+    return Response.json(["open_ai"]);
+  });
+  const { root, handle } = await mounted({ ...fakeClient().client, operator: transport.operator! });
+  root.byFid("home-project:demo").click();
+  await settle();
+  const click = (label: string) => root.byTag("button").find((node) => node.text() === label)!.click();
+  Object.assign(root.byTag("input")[0]!, { value: "fixture" });
+  click("Hubungkan");
+  await settle();
+  Object.assign(root.byTag("input")[0]!, { value: "fixture-small" });
+  Object.assign(root.byTag("select")[1]!, { value: "high" });
+  Object.assign(root.byTag("textarea")[0]!, { value: "Summarize the example." });
+  click("Kirim pesan");
+  await settle();
+  assert.deepEqual(requests, [{ project: "demo", provider: "open_ai", model: "fixture-small",
+    effort: "high", prompt: "Summarize the example." }]);
+  assert.match(root.text(), /<b>Plain text answer<\/b>/);
+  assert.equal(root.byTag("b").length, 0);
+  handle.destroy();
+});
+
 test("operator controls dispatch a task and submit it for review", async () => {
   const { client } = fakeClient();
   let status: "ready" | "claimed" | "review" = "ready";

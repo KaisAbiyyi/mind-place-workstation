@@ -3,6 +3,7 @@
 //! Loopback HTTP, managed worktrees, headless runners and the worker Stop-gate.
 
 pub mod board;
+mod chat;
 pub mod client;
 pub mod http;
 mod operator;

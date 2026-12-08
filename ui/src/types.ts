@@ -238,6 +238,7 @@ export interface OperatorTask {
 }
 
 export interface OperatorClient {
+  readonly chat?: ProjectChatClient;
   task(token: string, key: string): Promise<OperatorTask>;
   pace(token: string): Promise<readonly PaceWarning[]>;
   dispatch(token: string, request: TaskDispatch): Promise<{ readonly dispatch: string; readonly prompt: string | null; readonly pace_warnings: readonly PaceWarning[] }>;
@@ -249,6 +250,22 @@ export interface OperatorClient {
   done(token: string, task: string, dispatch: string, summary: string): Promise<unknown>;
   templates(token: string, project: string): Promise<readonly PromptVersion[]>;
   saveTemplate(token: string, project: string, previous: number | null, text: string): Promise<readonly PromptVersion[]>;
+}
+
+export type ChatProvider = "anthropic" | "open_ai";
+
+export interface ProjectChatClient {
+  providers(token: string): Promise<readonly ChatProvider[]>;
+  start(token: string, request: {
+    readonly project: string;
+    readonly provider: ChatProvider;
+    readonly model: string;
+    readonly effort?: string;
+    readonly prompt: string;
+  }): Promise<{ readonly id: string }>;
+  result(token: string, id: string): Promise<
+    { readonly status: "running" } | { readonly status: "done"; readonly text: string } | { readonly status: "failed"; readonly message: string }
+  >;
 }
 
 export interface PromptVersion {

@@ -457,6 +457,8 @@ fn operator(
                 runtime.operator_task(&format!("{project}/{kind}/{name}"))
             }
             ["pace"] => runtime.operator_pace(),
+            ["chat"] => Ok(crate::chat::capabilities()),
+            ["chat", id] => runtime.chat.result(id),
             ["templates", project] if slug(project) => runtime.operator_templates(project),
             ["terminal", dispatch] => number_u64(request, "offset", 0)
                 .map_err(|(_, _, message)| MpwError::InvalidInput(message))
@@ -475,6 +477,7 @@ fn operator(
             }
             "done" => decode(&request.body).and_then(|body| runtime.operator_done(body)),
             "templates" => decode(&request.body).and_then(|body| runtime.save_template(body)),
+            "chat" => decode(&request.body).and_then(|body| runtime.start_chat(body)),
             _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
         },
         _ => {

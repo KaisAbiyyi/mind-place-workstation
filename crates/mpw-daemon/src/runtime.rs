@@ -204,6 +204,7 @@ pub struct Runtime {
     token: String,
     sessions: Mutex<BTreeMap<String, Session>>,
     pub(crate) template_write: Mutex<()>,
+    pub(crate) chat: Arc<crate::chat::ChatQueue>,
     ptys: Mutex<BTreeMap<String, Arc<PtyHandle>>>,
     _lock: File,
 }
@@ -250,6 +251,7 @@ impl Runtime {
             token,
             sessions: Mutex::new(sessions),
             template_write: Mutex::new(()),
+            chat: Arc::default(),
             ptys: Mutex::new(BTreeMap::new()),
             _lock: lock,
         });

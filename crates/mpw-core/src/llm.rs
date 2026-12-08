@@ -30,6 +30,7 @@ pub enum LlmRole {
     Planner,
     Reviewer,
     Distiller,
+    Chat,
 }
 
 impl LlmRole {
@@ -38,6 +39,7 @@ impl LlmRole {
             Self::Planner => "planner",
             Self::Reviewer => "reviewer",
             Self::Distiller => "distiller",
+            Self::Chat => "chat",
         }
     }
 
@@ -46,6 +48,7 @@ impl LlmRole {
             "planner" => Some(Self::Planner),
             "reviewer" => Some(Self::Reviewer),
             "distiller" => Some(Self::Distiller),
+            "chat" => Some(Self::Chat),
             _ => None,
         }
     }
@@ -374,6 +377,7 @@ pub struct HttpApiLlmClient {
     default_model: String,
     api_key: ApiKey,
     max_tokens: u32,
+    effort: Option<String>,
 }
 
 impl HttpApiLlmClient {
@@ -401,11 +405,17 @@ impl HttpApiLlmClient {
             default_model: model,
             api_key,
             max_tokens: 4096,
+            effort: None,
         })
     }
 
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens.max(1);
+        self
+    }
+
+    pub fn with_effort(mut self, effort: Option<String>) -> Self {
+        self.effort = effort;
         self
     }
 
@@ -470,6 +480,9 @@ impl LlmClient for HttpApiLlmClient {
                 if !request.system.trim().is_empty() {
                     payload["system"] = json!(request.system);
                 }
+                if let Some(effort) = &self.effort {
+                    payload["output_config"] = json!({"effort": effort});
+                }
                 (format!("{}/v1/messages", self.base_url), payload)
             }
             ApiDialect::OpenAiChat => {
@@ -483,6 +496,13 @@ impl LlmClient for HttpApiLlmClient {
                     "max_tokens": self.max_tokens,
                     "messages": messages,
                 });
+                if let Some(effort) = &self.effort {
+                    if let Some(fields) = payload.as_object_mut() {
+                        fields.remove("max_tokens");
+                    }
+                    payload["max_completion_tokens"] = json!(self.max_tokens);
+                    payload["reasoning_effort"] = json!(effort);
+                }
                 if let Some(schema) = &request.json_schema {
                     payload["response_format"] = json!({
                         "type": "json_schema",

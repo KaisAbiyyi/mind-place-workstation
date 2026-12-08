@@ -263,8 +263,10 @@ export function taskActions(env: Env, initial: TaskDetail, api: OperatorClient, 
   }
 
   function draw(): void {
-    const label = task.status === "ready" ? "action.work" : task.status === "review" ? "action.review" : "action.session";
-    const actionable = task.status === "ready" || task.status === "review" || task.status === "claimed" || task.status === "in_progress";
+    const label = task.status === "ready" ? "action.work" : task.status === "review" ? "action.review"
+      : task.status === "done" ? "action.details" : "action.session";
+    const actionable = task.status === "ready" || task.status === "review" || task.status === "claimed"
+      || task.status === "in_progress" || task.status === "done";
     if (!open) {
       root.replaceChildren(...(actionable ? [act(t(label), () => {
         open = true;
