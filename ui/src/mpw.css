@@ -33,6 +33,37 @@
   font-weight: var(--w-semibold);
 }
 
+.mpw-actions,
+.mpw-action-field {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  justify-items: start;
+}
+
+.mpw-action-field {
+  width: 100%;
+}
+
+.mpw-action-field :is(input, select, textarea),
+.mpw-action-checks,
+.mpw-terminal {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--s2);
+  border: var(--hairline) solid var(--line);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+
+.mpw-terminal {
+  max-height: 20em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .mpw-visually-hidden {
   position: absolute;
   width: var(--hairline);

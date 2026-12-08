@@ -154,6 +154,30 @@ Engine menegakkan: sesi penulis commit tidak boleh review/merge; merge di-pin ke
 
 General chat per project: prompt bebas, tetap lewat pemilihan agent/model/effort.
 
+### Aksi task di Workstation (WP12)
+
+Buka halaman yang disajikan oleh daemon dengan `--ui ui/dist`, lalu buka detail
+task. Browser meminta token operator lokal dari `.git/mpw-daemon-owner-token`
+dan memegangnya di memori selama panel terbuka. Jalur `/v1/operator/` menerima
+aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
+
+- **Kerjakan** membuka pilihan runner, mode sesi, model dan effort untuk Claude
+  atau Codex, akun kuota, dan pemeriksaan file. Gunakan `[{"path":"hasil.txt"}]`
+  sebagai contoh pemeriksaan keberadaan. Tambahkan `text` untuk perbandingan
+  isi persis. Peringatan pace tampil tanpa menghentikan dispatch.
+- **Buka sesi** menampilkan worktree dan output. Sesi PTY aktif menerima input
+  per baris. Runner yang sudah berhenti dapat dilanjutkan apabila daemon
+  menandainya resumable. **Ajukan review** menerapkan fencing dan checklist
+  yang sama dengan perintah worker.
+- **Review** menampilkan checkpoint, ruleset yang dipin, rework, ledger, dan
+  PR/CI yang tersedia pada mirror. Jika mirror memiliki PR, prompt reviewer
+  menggunakan SHA head yang dilaporkan mirror. Review independen dan
+  penyelesaian task tetap memakai alur reviewer di luar panel.
+- **Template prompt proyek** menambahkan versi ke rantai lokal
+  `.mindplace/prompt-templates/<proyek>.json`. Dispatch dapat memilih satu
+  versi tertentu sebagai instruksi tambahan. Pemeriksaan acceptance tetap
+  berasal dari dispatch.
+
 ## Halaman utama
 
 List project, inbox **Needs You**, task yang sedang dikerjakan (group by project), live tracker.

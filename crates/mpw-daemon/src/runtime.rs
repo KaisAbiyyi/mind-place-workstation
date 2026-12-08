@@ -47,6 +47,12 @@ pub struct DispatchRequest {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub template_version: Option<u32>,
+    #[serde(default)]
     pub mode: SessionMode,
     #[serde(default)]
     pub cols: Option<u16>,
@@ -129,6 +135,10 @@ struct Session {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     mode: SessionMode,
     #[serde(default)]
     provider_session_id: Option<String>,
@@ -189,10 +199,11 @@ struct Discovery {
 }
 
 pub struct Runtime {
-    project: PathBuf,
+    pub(crate) project: PathBuf,
     cli: PathBuf,
     token: String,
     sessions: Mutex<BTreeMap<String, Session>>,
+    pub(crate) template_write: Mutex<()>,
     ptys: Mutex<BTreeMap<String, Arc<PtyHandle>>>,
     _lock: File,
 }
@@ -238,6 +249,7 @@ impl Runtime {
             cli,
             token,
             sessions: Mutex::new(sessions),
+            template_write: Mutex::new(()),
             ptys: Mutex::new(BTreeMap::new()),
             _lock: lock,
         });
@@ -284,6 +296,9 @@ impl Runtime {
                     "task": session.task,
                     "runner": session.runner,
                     "mode": session.mode,
+                    "source": session.source,
+                    "model": session.model,
+                    "effort": session.effort,
                     "status": session.state,
                     "last_event": session.last_event,
                     "note": session.note,
@@ -301,6 +316,11 @@ impl Runtime {
     }
 
     pub(crate) fn dispatch(self: &Arc<Self>, request: DispatchRequest) -> Result<Value> {
+        let preferences = runner::preferences(
+            request.runner,
+            request.model.as_deref(),
+            request.effort.as_deref(),
+        )?;
         if request
             .source
             .as_ref()
@@ -338,6 +358,10 @@ impl Runtime {
             .filter(|task| task.kind == NodeKind::Task && !task.retired)
             .ok_or_else(|| MpwError::InvalidInput("no live task with that key".into()))?;
         let ruleset = index.effective_ruleset(&task.project, Some(&task.key))?;
+        let template = request
+            .template_version
+            .map(|version| self.prompt_template(&task.project, version))
+            .transpose()?;
         let compiled = compile(
             &ruleset,
             Some(&task),
@@ -393,6 +417,10 @@ impl Runtime {
                 "Complete MPW task {} in this task worktree. Run mpw guide first. The task is already claimed with dispatch {}. Use this dispatch for checkpoint and done. Read the task with mpw task show {} and use the generated worktree context. Report done only after checking all acceptance items. If MPW returns MPW_ACCEPTANCE_PENDING, fix the unmet check and try again.\n\nAcceptance files and required contents (JSON):\n{}",
                 task.key, id, task.key, serde_json::to_string(&gate.checks).map_err(unavailable)?
             );
+            if let Some(template) = &template {
+                prompt.push_str("\n\nAdditional operator instructions:\n");
+                prompt.push_str(template);
+            }
             if program.is_none() {
                 for file in &compiled.files {
                     prompt.push_str(&format!(
@@ -402,7 +430,11 @@ impl Runtime {
                     ));
                 }
             }
-            let context_hash = ledger::context_hash(&compiled.files, &encode(&gate.checks)?);
+            let context_bytes = match &template {
+                Some(template) => encode(&(&gate.checks, template))?,
+                None => encode(&gate.checks)?,
+            };
+            let context_hash = ledger::context_hash(&compiled.files, &context_bytes);
             let session = Session {
                 task: task.key.clone(),
                 runner: request.runner,
@@ -421,6 +453,8 @@ impl Runtime {
                 context_hash: Some(context_hash),
                 started_at_ms: None,
                 source: source.clone(),
+                model: request.model.clone(),
+                effort: request.effort.clone(),
                 mode: request.mode,
                 provider_session_id: None,
                 resume_count: 0,
@@ -431,7 +465,7 @@ impl Runtime {
             };
             self.record(id, session)?;
             let copy = if let Some(program) = program {
-                let spec = runner::build_start_command(
+                let mut spec = runner::build_start_command(
                     request.runner,
                     &program,
                     request.mode,
@@ -444,6 +478,7 @@ impl Runtime {
                         prompt: &prompt,
                     },
                 )?;
+                spec.add_preferences(request.runner, false, preferences);
                 self.launch_process(
                     id,
                     &task.key,
@@ -585,7 +620,7 @@ impl Runtime {
         let setup = || -> Result<Value> {
             let runtime_dir = self.project.join(STATE_DIR);
             worktree::ensure(&self.project, &worktree, &runtime_dir.join("empty-hooks"))?;
-            let spec = runner::build_resume_command(
+            let mut spec = runner::build_resume_command(
                 prior.runner,
                 &program,
                 mode,
@@ -599,6 +634,15 @@ impl Runtime {
                     prompt: request.prompt.as_deref(),
                 },
             )?;
+            spec.add_preferences(
+                prior.runner,
+                true,
+                runner::preferences(
+                    prior.runner,
+                    prior.model.as_deref(),
+                    prior.effort.as_deref(),
+                )?,
+            );
             let next_resume_count = prior.resume_count.saturating_add(1);
             let mut next = prior.clone();
             next.state = State::Starting;
@@ -675,7 +719,10 @@ impl Runtime {
                     .join(STATE_DIR)
                     .join(format!("{dispatch}.stdout.log"))
             };
-            pty::read_persisted_log(&path, dispatch, offset, size)?
+            let mut chunk = pty::read_persisted_log(&path, dispatch, offset, size)?;
+            chunk.alive = session.mode == SessionMode::Headless
+                && (session.process.is_some() || session.awaiting_identity);
+            chunk
         };
         serde_json::to_value(chunk).map_err(unavailable)
     }
@@ -1466,7 +1513,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> 
         .map_err(|err| MpwError::InvalidInput(format!("JSON payload: {err}")))
 }
 
-fn save(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().expect("runtime file has a parent");
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(unavailable)?;
     file.write_all(bytes).map_err(unavailable)?;
@@ -1526,6 +1573,8 @@ mod tests {
                     context_hash: None,
                     started_at_ms: None,
                     source: None,
+                    model: None,
+                    effort: None,
                     mode: SessionMode::Headless,
                     provider_session_id: None,
                     resume_count: 0,

@@ -124,6 +124,64 @@ pub(crate) struct CommandSpec {
     pub env_remove: Vec<OsString>,
 }
 
+pub(crate) fn preferences(
+    kind: RunnerKind,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Vec<OsString>> {
+    if model.is_none() && effort.is_none() {
+        return Ok(Vec::new());
+    }
+    if !matches!(kind, RunnerKind::Claude | RunnerKind::Codex) {
+        return Err(MpwError::InvalidInput(
+            "model and effort are supported for Claude and Codex".into(),
+        ));
+    }
+    let mut args = Vec::new();
+    if let Some(model) = model {
+        if model.len() > 128
+            || !model.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+            || !model
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._:/".contains(&byte))
+        {
+            return Err(MpwError::InvalidInput("invalid model identifier".into()));
+        }
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        if !matches!(effort, "low" | "medium" | "high") {
+            return Err(MpwError::InvalidInput(
+                "effort must be low, medium or high".into(),
+            ));
+        }
+        if kind == RunnerKind::Claude {
+            args.extend(["--effort".into(), effort.into()]);
+        } else {
+            args.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={effort:?}").into(),
+            ]);
+        }
+    }
+    Ok(args)
+}
+
+impl CommandSpec {
+    pub(crate) fn add_preferences(
+        &mut self,
+        kind: RunnerKind,
+        resume: bool,
+        arguments: Vec<OsString>,
+    ) {
+        let command_words = if kind == RunnerKind::Codex {
+            usize::from(resume) + usize::from(self.args.first().is_some_and(|arg| arg == "exec"))
+        } else {
+            0
+        };
+        self.args.splice(command_words..command_words, arguments);
+    }
+}
 /// Validates a provider session identifier before passing it as a CLI argument.
 pub(crate) fn validate_provider_session_id(raw: &str) -> Result<&str> {
     let trimmed = raw.trim();

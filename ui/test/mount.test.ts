@@ -267,11 +267,67 @@ test("a task shows its steps, what has to be done, its rules and an Info panel",
   assert.match(info.text(), /READY1.*Ready/);
 });
 
-test("write actions that belong to later work packages are not drawn", async () => {
+test("a read-only client has no operator controls", async () => {
   const { root } = await mounted();
   row(root, "data-task", "demo/task/running").click();
   await settle();
   assert.doesNotMatch(root.text(), /Kerjakan task ini|Salin prompt|Chat dengan agent|Rencanakan dengan planner/);
+});
+
+test("operator controls dispatch a task and submit it for review", async () => {
+  const { client } = fakeClient();
+  let status: "ready" | "claimed" | "review" = "ready";
+  let observed: unknown;
+  const session = { dispatch: "fixture", worktree: "worktree", runner: "copy-prompt", mode: "headless",
+    pty_alive: false, resumable: false, note: null, source: null, model: null, effort: null } as const;
+  const { root, handle } = await mounted({
+    ...client,
+    task: async () => taskDetail({ status }),
+    operator: {
+      task: async (token) => {
+        assert.equal(token, "test-operator");
+        return { session: status === "ready" ? null : session, checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null };
+      },
+      pace: async () => [],
+      templates: async () => [],
+      saveTemplate: async () => [],
+      dispatch: async (_, request) => {
+        observed = request;
+        status = "claimed";
+        return { dispatch: session.dispatch, prompt: "Work on the fixture.", pace_warnings: [] };
+      },
+      done: async (_, key, dispatch, summary) => {
+        assert.deepEqual([key, dispatch, summary], ["demo/task/running", "fixture", "Checked fixture"]);
+        status = "review";
+      },
+      input: async () => undefined,
+      resume: async () => undefined,
+      terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
+    },
+  });
+  const click = (label: string) => {
+    const target = root.byTag("button").find((node) => node.text() === label);
+    assert.ok(target, label);
+    target.click();
+  };
+  row(root, "data-task", "demo/task/running").click();
+  await settle();
+  click("Kerjakan");
+  Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+  click("Hubungkan");
+  await settle();
+  Object.assign(root.byTag("input")[0]!, { value: "Alvin" });
+  Object.assign(root.byTag("input")[2]!, { value: "fixture.txt" });
+  click("Mulai dispatch");
+  await settle();
+  assert.deepEqual(observed, { task: "demo/task/running", owner: "Alvin", runner: "copy-prompt", mode: "headless", checks: [{ path: "fixture.txt" }] });
+  assert.match(root.text(), /Salin prompt/);
+  Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
+  click("Ajukan review");
+  await settle();
+  assert.equal(root.byAttr("aria-current", "step")[0]?.attributes["data-step"], "review");
+  assert.doesNotMatch(root.text(), /Ajukan review/);
+  handle.destroy();
 });
 
 test("technical identity is only inside the closed technical details", async () => {

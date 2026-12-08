@@ -7,6 +7,7 @@ import { projectRows, renderHome } from "./screens/home.ts";
 import { LANE_ORDER, projectIntro, renderBoard, type LaneState } from "./screens/projects.ts";
 import { renderRules, rulesIntro, type RulesState } from "./screens/rules.ts";
 import { notFound, renderTask } from "./screens/task.ts";
+import { taskActions } from "./screens/actions.ts";
 import type {
   DaemonClient,
   HomeView,
@@ -83,6 +84,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   let signature = "";
   let pending: Focus = { kind: "keep" };
   let timer: ReturnType<typeof setInterval> | undefined;
+  let actions: ReturnType<typeof taskActions> | undefined;
   /** The element that opened the next view, per view, so going back returns focus to it. */
   const triggers = new Map<string, string>();
   const names = new Map<string, string>();
@@ -148,6 +150,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   }
 
   function move(next: View, focus: Focus): void {
+    actions?.destroy();
+    actions = undefined;
     view = next;
     pending = focus;
     failure = null;
@@ -453,7 +457,12 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return renderProject(e, project, view.tab);
     }
     if (view.name === "task" && detail !== null) {
-      return detail.value === null ? [notFound(e)] : renderTask(e, detail.value);
+      if (detail.value === null) return [notFound(e)];
+      if (client.operator !== undefined) {
+        actions ??= taskActions(e, detail.value, client.operator, () => void load());
+        actions.update(detail.value);
+      }
+      return renderTask(e, detail.value, actions?.node);
     }
     return [];
   }
@@ -547,6 +556,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return;
     }
     disposed = true;
+    actions?.destroy();
     generation += 1;
     if (timer !== undefined) {
       clearInterval(timer);
@@ -563,6 +573,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         return;
       }
       locale = next;
+      actions?.destroy();
+      actions = undefined;
       i18n = createTranslator(locale, options.messages);
       pending = { kind: "keep" };
       render();

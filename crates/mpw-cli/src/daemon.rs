@@ -17,6 +17,7 @@ USAGE:
   mpw daemon serve --project <dir> [--bind <addr>] [--ui <dir>]
   mpw daemon dispatch <task> --owner <name> --runner <copy-prompt|claude|codex|agy|orca> --checks <file>
     [--mode <headless|pty>] [--cols <n>] [--rows <n>] [--source <id>] [--lease-ms <milliseconds>] [--project <dir>]
+    [--model <id>] [--effort <low|medium|high>] [--template-version <n>]
   mpw daemon resume <dispatch> [--prompt <text>] [--session <provider-id>] [--mode <headless|pty>]
     [--cols <n>] [--rows <n>] [--lease-ms <milliseconds>] [--project <dir>]
   mpw daemon pty read <dispatch> [--offset <n>] [--wait-ms <ms>] [--project <dir>]
@@ -63,6 +64,13 @@ pub fn run(items: &[String]) -> Result<String> {
             let rows = take_u16(&mut args, "rows")?;
             let checks = PathBuf::from(args.require("checks")?);
             let source = args.take("source");
+            let model = args.take("model");
+            let effort = args.take("effort");
+            let template_version = args
+                .take_number("template-version")?
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| usage("--template-version is out of range"))?;
             let lease_ms = args
                 .take_number("lease-ms")?
                 .map(i64::try_from)
@@ -79,6 +87,9 @@ pub fn run(items: &[String]) -> Result<String> {
                     checks,
                     lease_ms,
                     source,
+                    model,
+                    effort,
+                    template_version,
                     mode,
                     cols,
                     rows,

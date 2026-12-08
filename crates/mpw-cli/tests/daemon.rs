@@ -196,6 +196,116 @@ fn post(addr: SocketAddr, route: &str, extra: &str) -> String {
     reply
 }
 
+fn operator_request(
+    addr: SocketAddr,
+    path: &str,
+    auth: &str,
+    payload: Option<Value>,
+) -> (u16, Value) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    match payload {
+        Some(payload) => {
+            let payload = payload.to_string();
+            write!(stream, "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}", payload.len()).unwrap();
+        }
+        None => write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}\r\n").unwrap(),
+    }
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+    (
+        headers.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        serde_json::from_str(body).unwrap(),
+    )
+}
+
+#[test]
+fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
+    let project = Project::new();
+    let server = Server::start(&project, &[]);
+    let token = fs::read_to_string(project.root().join(".git/mpw-daemon-owner-token")).unwrap();
+    let auth = format!(
+        "Authorization: Bearer {token}\r\nOrigin: http://{}\r\n",
+        server.addr
+    );
+    let foreign = format!("Authorization: Bearer {token}\r\nOrigin: https://example.test\r\n");
+    let task_path = "/v1/operator/task/demo/task/greeting";
+    assert_eq!(operator_request(server.addr, task_path, "", None).0, 403);
+    assert_eq!(
+        operator_request(server.addr, task_path, &foreign, None).0,
+        403
+    );
+    assert_eq!(operator_request(server.addr, task_path, &auth, None).0, 200);
+    let template = json!({"project":"demo","previous":null,"text":"Use the reviewed fixture."});
+    let (status, history) = operator_request(
+        server.addr,
+        "/v1/operator/templates",
+        &auth,
+        Some(template.clone()),
+    );
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history[0]["version"], 1);
+    assert_eq!(
+        operator_request(server.addr, "/v1/operator/templates", &auth, Some(template)).0,
+        409
+    );
+    let (status, history) = operator_request(
+        server.addr,
+        "/v1/operator/templates",
+        &auth,
+        Some(json!({"project":"demo","previous":1,"text":"Use the newer fixture."})),
+    );
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history[1]["previous"], 1);
+    let request = json!({"task":TASK, "owner":"Browser operator", "runner":"copy-prompt",
+        "template_version":1,"checks":[{"path":"greeting.txt","text":"hello from mpw\n"}]});
+    assert_eq!(
+        operator_request(
+            server.addr,
+            "/v1/operator/dispatch",
+            &foreign,
+            Some(request.clone())
+        )
+        .0,
+        403
+    );
+    let (status, session) =
+        operator_request(server.addr, "/v1/operator/dispatch", &auth, Some(request));
+    assert_eq!(status, 200, "{session}");
+    assert!(session["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Use the reviewed fixture."));
+    assert!(!session["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Use the newer fixture."));
+    let dispatch = session["dispatch"].as_str().unwrap();
+    let (_, detail) = operator_request(server.addr, task_path, &auth, None);
+    assert_eq!(detail["session"]["dispatch"], dispatch);
+    assert!(detail["pinned_ruleset"].as_str().is_some());
+    let complete = json!({"task": TASK, "dispatch": dispatch, "summary": "Verified greeting"});
+    let (status, error) = operator_request(
+        server.addr,
+        "/v1/operator/done",
+        &auth,
+        Some(complete.clone()),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(error["error"]["code"], "MPW_ACCEPTANCE_PENDING");
+    let worktree = Path::new(session["worktree"].as_str().unwrap());
+    fs::write(worktree.join("greeting.txt"), b"hello from mpw\n").unwrap();
+    let (status, result) =
+        operator_request(server.addr, "/v1/operator/done", &auth, Some(complete));
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["status"], "review");
+    let state = decode(run(project.root(), &["task", "show", TASK, "--json"]));
+    assert_eq!(state["status"], "review");
+}
+
 #[test]
 fn copy_prompt_gates_worker_done_and_persists_across_daemon_restart() {
     let project = Project::new();

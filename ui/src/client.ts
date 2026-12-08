@@ -4,6 +4,7 @@ import type {
   HomeView,
   LaneName,
   LanePage,
+  OperatorClient,
   ProjectView,
   RuleBudget,
   TaskDetail,
@@ -41,10 +42,13 @@ export function createHttpDaemonClient(
 
   const normalizedBase = baseUrl.replace(/\/+$/, "");
 
-  async function getJson<T>(path: string): Promise<T> {
-    const response = await fetchFn(`${normalizedBase}${path}`, {
-      headers: { accept: "application/json" },
-    });
+  async function getJson<T>(path: string, token?: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (token !== undefined) headers.authorization = `Bearer ${token}`;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const response = await fetchFn(`${normalizedBase}${path}`, body === undefined
+      ? { headers }
+      : { method: "POST", headers, body: JSON.stringify(body) });
     if (!response.ok) {
       let detail = "";
       try {
@@ -60,7 +64,21 @@ export function createHttpDaemonClient(
     return (await response.json()) as T;
   }
 
+  const operator: OperatorClient = {
+    task: (token, key) => getJson(`/v1/operator/task/${key.split("/").map(encodeURIComponent).join("/")}`, token),
+    pace: (token) => getJson("/v1/operator/pace", token),
+    dispatch: (token, request) => getJson("/v1/operator/dispatch", token, request),
+    terminal: (token, dispatch, offset) =>
+      getJson(`/v1/operator/terminal/${encodeURIComponent(dispatch)}?offset=${offset}`, token),
+    input: (token, dispatch, data) => getJson("/v1/operator/input", token, { dispatch, data }),
+    resume: (token, dispatch) => getJson("/v1/operator/resume", token, { dispatch }),
+    done: (token, task, dispatch, summary) => getJson("/v1/operator/done", token, { task, dispatch, summary }),
+    templates: (token, project) => getJson(`/v1/operator/templates/${encodeURIComponent(project)}`, token),
+    saveTemplate: (token, project, previous, text) => getJson("/v1/operator/templates", token, { project, previous, text }),
+  };
+
   return {
+    operator,
     health: () => getJson<DaemonHealth>("/health"),
     home: () => getJson<HomeView>("/v1/home"),
     project: (id: string) => getJson<ProjectView>(`/v1/projects/${encodeURIComponent(id)}`),

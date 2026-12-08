@@ -5,11 +5,13 @@
 pub mod board;
 pub mod client;
 pub mod http;
+mod operator;
 pub mod orca;
 mod process;
 pub mod pty;
 pub mod runner;
 pub mod runtime;
+mod templates;
 mod worktree;
 
 use mpw_core::{bootstrap_manifest, MpwError, PortKind, Result};
