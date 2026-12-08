@@ -94,7 +94,7 @@ function info(env: Env, detail: TaskDetail): DomNode {
   );
 }
 
-export function renderTask(env: Env, detail: TaskDetail): DomNode[] {
+export function renderTask(env: Env, detail: TaskDetail, actions?: DomNode): DomNode[] {
   const { h } = env.dom;
   const { i18n } = env;
   const steps = stepsOf(detail.status);
@@ -185,6 +185,7 @@ export function renderTask(env: Env, detail: TaskDetail): DomNode[] {
     { class: "mpw-stack mpw-main-col" },
     header,
     h("div", { class: "mpw-row-tags" }, stepList, ...warnings),
+    actions,
     detail.last_note === null
       ? null
       : h("p", { class: "mpw-meta", attrs: { "data-note": "true" } }, `${i18n.t("detail.note")}: ${detail.last_note}`),
@@ -193,7 +194,7 @@ export function renderTask(env: Env, detail: TaskDetail): DomNode[] {
       : card(env.dom, { title: i18n.t("detail.details"), titleId: "mpw-body" }, ...body.map((line) => h("p", { class: "mpw-text" }, line))),
     acceptance,
     rules,
-    emptyState(env.dom, { title: i18n.t("detail.history.title"), body: i18n.t("detail.history.body") }),
+    actions === undefined ? emptyState(env.dom, { title: i18n.t("detail.history.title"), body: i18n.t("detail.history.body") }) : null,
   );
   return [h("div", { class: "mpw-split mpw-split--task" }, main, info(env, detail))];
 }

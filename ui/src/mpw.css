@@ -33,6 +33,81 @@
   font-weight: var(--w-semibold);
 }
 
+.mpw-actions,
+.mpw-action-field {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  justify-items: start;
+}
+
+.mpw-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: var(--s3);
+  background: var(--scrim);
+}
+
+.mpw-dispatch-dialog,
+.mpw-session {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s5);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+
+.mpw-session-grid {
+  display: grid;
+  gap: var(--s4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 64rem) {
+  .mpw-session-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+  }
+}
+
+.mpw-dispatch-dialog {
+  width: min(100%, var(--w-dialog));
+  max-height: 90dvh;
+  overflow: auto;
+  box-shadow: var(--shadow);
+}
+
+.mpw-session {
+  width: 100%;
+  min-width: 0;
+}
+
+.mpw-action-field {
+  width: 100%;
+}
+
+.mpw-action-field :is(input, select, textarea),
+.mpw-action-checks,
+.mpw-terminal {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--s2);
+  border: var(--hairline) solid var(--line);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+
+.mpw-terminal {
+  max-height: 20em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .mpw-visually-hidden {
   position: absolute;
   width: var(--hairline);

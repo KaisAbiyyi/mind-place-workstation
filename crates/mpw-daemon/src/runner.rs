@@ -124,6 +124,64 @@ pub(crate) struct CommandSpec {
     pub env_remove: Vec<OsString>,
 }
 
+pub(crate) fn preferences(
+    kind: RunnerKind,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Vec<OsString>> {
+    if model.is_none() && effort.is_none() {
+        return Ok(Vec::new());
+    }
+    if !matches!(kind, RunnerKind::Claude | RunnerKind::Codex) {
+        return Err(MpwError::InvalidInput(
+            "model and effort are supported for Claude and Codex".into(),
+        ));
+    }
+    let mut args = Vec::new();
+    if let Some(model) = model {
+        if model.len() > 128
+            || !model.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+            || !model
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._:/".contains(&byte))
+        {
+            return Err(MpwError::InvalidInput("invalid model identifier".into()));
+        }
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        if !matches!(effort, "low" | "medium" | "high") {
+            return Err(MpwError::InvalidInput(
+                "effort must be low, medium or high".into(),
+            ));
+        }
+        if kind == RunnerKind::Claude {
+            args.extend(["--effort".into(), effort.into()]);
+        } else {
+            args.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={effort:?}").into(),
+            ]);
+        }
+    }
+    Ok(args)
+}
+
+impl CommandSpec {
+    pub(crate) fn add_preferences(
+        &mut self,
+        kind: RunnerKind,
+        resume: bool,
+        arguments: Vec<OsString>,
+    ) {
+        let command_words = if kind == RunnerKind::Codex {
+            usize::from(resume) + usize::from(self.args.first().is_some_and(|arg| arg == "exec"))
+        } else {
+            0
+        };
+        self.args.splice(command_words..command_words, arguments);
+    }
+}
 /// Validates a provider session identifier before passing it as a CLI argument.
 pub(crate) fn validate_provider_session_id(raw: &str) -> Result<&str> {
     let trimmed = raw.trim();
@@ -230,6 +288,8 @@ fn base_spec(
         OsString::from("CODEX_APP_TOOLS_PIPE_PATH"),
         OsString::from("GITHUB_TOKEN"),
         OsString::from("GH_TOKEN"),
+        OsString::from("MPW_CHAT_ANTHROPIC_API_KEY"),
+        OsString::from("MPW_CHAT_OPENAI_API_KEY"),
     ];
     match kind {
         RunnerKind::Claude => {
@@ -581,6 +641,59 @@ mod tests {
         assert_eq!(codex_headless.args[0], "exec");
         assert_eq!(codex_headless.args[1], "resume");
         assert!(codex_headless.args.iter().any(|arg| arg == "sess-abc-123"));
+    }
+
+    #[test]
+    fn inserts_model_and_effort_before_positional_arguments() {
+        let launch = Launch {
+            project: Path::new("/tmp/project"),
+            worktree: Path::new("/tmp/project/task"),
+            cli: Path::new("/tmp/bin/mpw"),
+            task: "demo/task/1",
+            dispatch: "dsp-00112233445566778899aabbccddeeff",
+            prompt: "test prompt",
+        };
+        for (kind, expected) in [
+            (
+                RunnerKind::Claude,
+                vec!["--model", "test-model", "--effort", "high"],
+            ),
+            (
+                RunnerKind::Codex,
+                vec![
+                    "exec",
+                    "--model",
+                    "test-model",
+                    "-c",
+                    "model_reasoning_effort=\"high\"",
+                ],
+            ),
+        ] {
+            let mut spec =
+                build_start_command(kind, Path::new("agent"), SessionMode::Headless, &launch)
+                    .unwrap();
+            spec.add_preferences(
+                kind,
+                false,
+                preferences(kind, Some("test-model"), Some("high")).unwrap(),
+            );
+            assert_eq!(
+                spec.args[..expected.len()]
+                    .iter()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                spec.args.last().unwrap(),
+                if kind == RunnerKind::Claude {
+                    "Bash(mpw:*)"
+                } else {
+                    "test prompt"
+                }
+            );
+        }
+        assert!(preferences(RunnerKind::Codex, Some("--bad"), None).is_err());
     }
 
     #[test]

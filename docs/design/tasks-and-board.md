@@ -154,6 +154,39 @@ Engine menegakkan: sesi penulis commit tidak boleh review/merge; merge di-pin ke
 
 General chat per project: prompt bebas, tetap lewat pemilihan agent/model/effort.
 
+### Aksi task di Workstation (WP12)
+
+Buka halaman yang disajikan oleh daemon dengan `--ui ui/dist`, lalu buka detail
+task. Browser meminta token operator lokal dari `.git/mpw-daemon-owner-token`
+dan memegangnya di memori selama panel terbuka. Jalur `/v1/operator/` menerima
+aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
+
+- **Kerjakan** membuka dialog pilihan runner, mode sesi, model dan effort
+  untuk Claude atau Codex, akun kuota, dan pemeriksaan file. Isi path relatif
+  untuk memeriksa keberadaan. Opsi pencocokan isi memeriksa seluruh file.
+  Peringatan pace tampil tanpa menghentikan dispatch.
+- **Buka sesi** menampilkan layar sesi dengan konteks task, terminal, dan panel
+  review. Sesi PTY aktif menerima input per baris, tombol panah, dan Escape.
+  Prompt salinan untuk dispatch aktif bisa dibuka kembali memakai token
+  operator, termasuk setelah daemon restart. Runner yang sudah berhenti dapat dilanjutkan apabila daemon
+  menandainya resumable. **Ajukan review** menerapkan fencing dan checklist
+  yang sama dengan perintah worker.
+- **Review** menampilkan checkpoint, ruleset yang dipin, rework, ledger, dan
+  PR/CI yang tersedia pada mirror. Jika mirror memiliki PR, prompt reviewer
+  menggunakan SHA head yang dilaporkan mirror. Review independen dan
+  penyelesaian task tetap memakai alur reviewer di luar panel.
+- **Template prompt proyek** menyimpan setiap versi sebagai node CNF
+  `kind: artifact` dengan relasi `supersedes` di `.mindplace/log/`. Dispatch
+  memilih satu versi tertentu sebagai instruksi tambahan. Pemeriksaan
+  acceptance berasal dari dispatch.
+- **Chat proyek** mengirim percakapan yang diketik operator ke API Anthropic
+  atau OpenAI. Daemon memakai `MPW_CHAT_ANTHROPIC_API_KEY` atau
+  `MPW_CHAT_OPENAI_API_KEY` dari environment dan menampilkan provider yang
+  tersedia. Kredensial chat hanya dibaca oleh klien HTTP daemon. Runner dapat
+  memakai `ANTHROPIC_API_KEY` atau `OPENAI_API_KEY` sendiri. Operator memilih
+  model dan effort. Input chat dan jawaban berada di memori selama tampilan
+  dibuka. Dispatch dan alur review dapat dijalankan secara terpisah dari chat.
+
 ## Halaman utama
 
 List project, inbox **Needs You**, task yang sedang dikerjakan (group by project), live tracker.

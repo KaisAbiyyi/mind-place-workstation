@@ -176,6 +176,7 @@ export interface RuleBudget {
 }
 
 export interface DaemonClient {
+  readonly operator?: OperatorClient;
   health(): Promise<DaemonHealth>;
   home(): Promise<HomeView>;
   project(id: string): Promise<ProjectView>;
@@ -184,6 +185,97 @@ export interface DaemonClient {
   ruleBudget(project: string): Promise<RuleBudget>;
 }
 
+export interface PaceWarning {
+  readonly source: string;
+  readonly level: "green" | "yellow" | "red" | "reset_due";
+  readonly daily_burn: number;
+  readonly safe_daily_pace: number | null;
+}
+
+export type TaskRunner = "copy-prompt" | "claude" | "codex" | "agy";
+export type TaskMode = "headless" | "pty";
+
+export interface TaskDispatch {
+  readonly task: string;
+  readonly owner: string;
+  readonly runner: TaskRunner;
+  readonly mode: TaskMode;
+  readonly checks: readonly { readonly path: string; readonly text?: string }[];
+  readonly source?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly template_version?: string;
+}
+
+export interface OperatorSession {
+  readonly dispatch: string;
+  readonly runner: TaskRunner;
+  readonly mode: TaskMode;
+  readonly worktree: string;
+  readonly source: string | null;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly pty_alive: boolean;
+  readonly resumable: boolean;
+  readonly note: string | null;
+}
+
+export interface OperatorTask {
+  readonly status?: TaskStatus | null;
+  readonly copy_prompt?: string | null;
+  readonly session: OperatorSession | null;
+  readonly checkpoint: string | null;
+  readonly pinned_ruleset: string | null;
+  readonly review_prompt?: string | null;
+  readonly reworks: number;
+  readonly ledger: {
+    readonly source: string;
+    readonly estimated_cost_usd: number | null;
+    readonly usage: {
+      readonly model: string | null;
+      readonly tokens: { readonly input_tokens: number; readonly cached_tokens: number; readonly output_tokens: number } | null;
+    };
+  } | null;
+  readonly pr: { readonly number: number; readonly title: string; readonly state: string; readonly head: string; readonly checks: string } | null;
+}
+
+export interface OperatorClient {
+  readonly chat?: ProjectChatClient;
+  task(token: string, key: string): Promise<OperatorTask>;
+  pace(token: string): Promise<readonly PaceWarning[]>;
+  dispatch(token: string, request: TaskDispatch): Promise<{ readonly dispatch: string; readonly prompt: string | null; readonly pace_warnings: readonly PaceWarning[] }>;
+  terminal(token: string, dispatch: string, offset: number): Promise<{
+    readonly data_base64: string; readonly next_offset: number; readonly truncated: boolean; readonly alive: boolean;
+  }>;
+  input(token: string, dispatch: string, data: string): Promise<unknown>;
+  resume(token: string, dispatch: string): Promise<unknown>;
+  done(token: string, task: string, dispatch: string, summary: string): Promise<unknown>;
+  templates(token: string, project: string): Promise<readonly PromptVersion[]>;
+  saveTemplate(token: string, project: string, previous: string | null, text: string): Promise<readonly PromptVersion[]>;
+}
+
+export type ChatProvider = "anthropic" | "open_ai";
+
+export interface ProjectChatClient {
+  providers(token: string): Promise<readonly ChatProvider[]>;
+  start(token: string, request: {
+    readonly project: string;
+    readonly provider: ChatProvider;
+    readonly model: string;
+    readonly effort?: string;
+    readonly prompt: string;
+  }): Promise<{ readonly id: string }>;
+  result(token: string, id: string): Promise<
+    { readonly status: "running" } | { readonly status: "done"; readonly text: string } | { readonly status: "failed"; readonly message: string }
+  >;
+}
+
+export interface PromptVersion {
+  readonly version: string;
+  readonly previous: string | null;
+  readonly head: boolean;
+  readonly text: string;
+}
 export type Locale = "id" | "en";
 
 export interface MountHandle {

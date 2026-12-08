@@ -7,6 +7,8 @@ import { projectRows, renderHome } from "./screens/home.ts";
 import { LANE_ORDER, projectIntro, renderBoard, type LaneState } from "./screens/projects.ts";
 import { renderRules, rulesIntro, type RulesState } from "./screens/rules.ts";
 import { notFound, renderTask } from "./screens/task.ts";
+import { taskActions } from "./screens/actions.ts";
+import { projectChat } from "./screens/chat.ts";
 import type {
   DaemonClient,
   HomeView,
@@ -83,6 +85,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   let signature = "";
   let pending: Focus = { kind: "keep" };
   let timer: ReturnType<typeof setInterval> | undefined;
+  let actions: ReturnType<typeof taskActions> | undefined;
+  let chat: ReturnType<typeof projectChat> | undefined;
   /** The element that opened the next view, per view, so going back returns focus to it. */
   const triggers = new Map<string, string>();
   const names = new Map<string, string>();
@@ -148,6 +152,10 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   }
 
   function move(next: View, focus: Focus): void {
+    actions?.destroy();
+    actions = undefined;
+    chat?.destroy();
+    chat = undefined;
     view = next;
     pending = focus;
     failure = null;
@@ -184,7 +192,9 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   }
 
   const onKey = (event: DomEvent): void => {
-    if (event.key === "Escape" && parentOf(view) !== null) {
+    const tag = doc.activeElement?.tagName?.toLowerCase();
+    if (event.key === "Escape" && !event.defaultPrevented && tag !== "input" && tag !== "textarea"
+      && tag !== "select" && parentOf(view) !== null) {
       event.preventDefault();
       goUp();
     }
@@ -241,7 +251,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
           return;
         }
         project = value;
-        next = JSON.stringify([value.view, value.lanes, value.budget]);
+        const { generated_at_ms: _generated, ...stableView } = value.view;
+        next = JSON.stringify([stableView, value.lanes, value.budget]);
       } else {
         let value: TaskDetail | null = null;
         try {
@@ -453,7 +464,12 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return renderProject(e, project, view.tab);
     }
     if (view.name === "task" && detail !== null) {
-      return detail.value === null ? [notFound(e)] : renderTask(e, detail.value);
+      if (detail.value === null) return [notFound(e)];
+      if (client.operator !== undefined) {
+        actions ??= taskActions(e, detail.value, client.operator, () => void load(), render, () => doc.activeElement);
+        actions.update(detail.value);
+      }
+      return actions?.sessionView ? [actions.node] : renderTask(e, detail.value, actions?.node);
     }
     return [];
   }
@@ -482,7 +498,11 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
               render();
             },
           });
-    return [...(tab === "tasks" ? projectIntro(e, state.view) : rulesIntro(e, state.view)), sub, ...content];
+    if (tab === "tasks" && client.operator?.chat) {
+      chat ??= projectChat(e, state.view.id, client.operator.chat);
+    }
+    return [...(tab === "tasks" ? projectIntro(e, state.view) : rulesIntro(e, state.view)), sub,
+      tab === "tasks" ? chat?.node : null, ...content];
   }
 
   function activeFid(): string | null {
@@ -495,6 +515,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return;
     }
     const keepFid = activeFid();
+    const active = doc.activeElement;
     const top = view.name === "home" || view.name === "projects";
     const section = view.name === "home" ? "home" : "projects";
     const chrome = [
@@ -527,6 +548,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         pending = { kind: "keep" };
       }
       target?.focus();
+    } else if (active && root.contains?.(active)) {
+      active.focus();
     } else if (keepFid !== null) {
       root.querySelector(`[data-fid="${keepFid}"]`)?.focus();
     }
@@ -547,6 +570,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return;
     }
     disposed = true;
+    actions?.destroy();
+    chat?.destroy();
     generation += 1;
     if (timer !== undefined) {
       clearInterval(timer);
@@ -563,6 +588,10 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         return;
       }
       locale = next;
+      actions?.destroy();
+      actions = undefined;
+      chat?.destroy();
+      chat = undefined;
       i18n = createTranslator(locale, options.messages);
       pending = { kind: "keep" };
       render();

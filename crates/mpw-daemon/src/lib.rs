@@ -3,13 +3,16 @@
 //! Loopback HTTP, managed worktrees, headless runners and the worker Stop-gate.
 
 pub mod board;
+mod chat;
 pub mod client;
 pub mod http;
+mod operator;
 pub mod orca;
 mod process;
 pub mod pty;
 pub mod runner;
 pub mod runtime;
+mod templates;
 mod worktree;
 
 use mpw_core::{bootstrap_manifest, MpwError, PortKind, Result};

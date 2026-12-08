@@ -267,11 +267,130 @@ test("a task shows its steps, what has to be done, its rules and an Info panel",
   assert.match(info.text(), /READY1.*Ready/);
 });
 
-test("write actions that belong to later work packages are not drawn", async () => {
+test("a read-only client has no operator controls", async () => {
   const { root } = await mounted();
   row(root, "data-task", "demo/task/running").click();
   await settle();
   assert.doesNotMatch(root.text(), /Kerjakan task ini|Salin prompt|Chat dengan agent|Rencanakan dengan planner/);
+});
+
+test("project chat sends the selected provider, model and effort through the daemon client", async (context) => {
+  const requests: unknown[] = [];
+  const transport = createHttpDaemonClient("http://127.0.0.1:7474", async (url, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture");
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/chat/job")) return Response.json({ status: "done", text: "<b>Plain text answer</b>" });
+    if (init?.method === "POST") {
+      requests.push(JSON.parse(String(init.body)));
+      return Response.json({ id: "job" });
+    }
+    return Response.json(["open_ai"]);
+  });
+  let tick = 0;
+  const { root, handle, doc } = await mounted({
+    ...fakeClient().client, operator: transport.operator!,
+    project: async () => { tick += 1; return { ...projectView(), generated_at_ms: NOW + tick, name: tick < 4 ? "Demo" : "Demo renamed" }; },
+  }, { refreshMs: 20 });
+  context.after(() => handle.destroy());
+  root.byFid("home-project:demo").click();
+  await settle();
+  const click = (label: string) => root.byTag("button").find((node) => node.text() === label)!.click();
+  Object.assign(root.byTag("input")[0]!, { value: "fixture" });
+  click("Hubungkan");
+  await settle();
+  Object.assign(root.byTag("input")[0]!, { value: "fixture-small" });
+  Object.assign(root.byTag("select")[1]!, { value: "high" });
+  const draft = root.byTag("textarea")[0]!;
+  Object.assign(draft, { value: "Summarize the example." });
+  draft.focus();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.ok(tick >= 4);
+  assert.equal(root.byTag("textarea")[0], draft);
+  assert.equal(doc.activeElement, draft);
+  click("Kirim pesan");
+  await settle();
+  assert.deepEqual(requests, [{ project: "demo", provider: "open_ai", model: "fixture-small",
+    effort: "high", prompt: "Summarize the example." }]);
+  assert.match(root.text(), /<b>Plain text answer<\/b>/);
+  assert.equal(root.byTag("b").length, 0);
+});
+
+test("operator controls dispatch a task and submit it for review", async (context) => {
+  const { client } = fakeClient();
+  let status: "ready" | "claimed" | "in_progress" | "review" = "ready";
+  let observed: unknown;
+  const session = { dispatch: "fixture", worktree: "worktree", runner: "copy-prompt", mode: "headless",
+    pty_alive: false, resumable: false, note: null, source: null, model: null, effort: null } as const;
+  const { root, handle, doc } = await mounted({
+    ...client,
+    task: async () => taskDetail({ status }),
+    operator: {
+      task: async (token) => {
+        assert.equal(token, "test-operator");
+        return { session: status === "ready" ? null : session, status,
+          copy_prompt: status === "claimed" || status === "in_progress" ? "Work on the fixture." : null,
+          checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null };
+      },
+      pace: async () => [],
+      templates: async () => [],
+      saveTemplate: async () => [],
+      dispatch: async (_, request) => {
+        observed = request;
+        status = "claimed";
+        return { dispatch: session.dispatch, prompt: "Work on the fixture.", pace_warnings: [] };
+      },
+      done: async (_, key, dispatch, summary) => {
+        assert.deepEqual([key, dispatch, summary], ["demo/task/running", "fixture", "Checked fixture"]);
+        status = "review";
+      },
+      input: async () => undefined,
+      resume: async () => undefined,
+      terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
+    },
+  }, { refreshMs: 25 });
+  context.after(() => handle.destroy());
+  const click = (label: string) => {
+    const target = root.byTag("button").find((node) => node.text() === label);
+    assert.ok(target, label);
+    target.click();
+  };
+  row(root, "data-task", "demo/task/running").click();
+  await settle();
+  click("Kerjakan");
+  assert.equal(root.byAttr("role", "dialog").length, 1);
+  Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+  root.byTag("button").find((node) => node.text() === "Hubungkan")?.focus();
+  click("Hubungkan");
+  await settle();
+  assert.equal(doc.activeElement, root.byTag("input")[0], "focus moves to the first field in the dialog");
+  Object.assign(root.byTag("input")[0]!, { value: "Alvin" });
+  Object.assign(root.byTag("input")[2]!, { value: "fixture.txt" });
+  click("Mulai dispatch");
+  await settle();
+  assert.deepEqual(observed, { task: "demo/task/running", owner: "Alvin", runner: "copy-prompt", mode: "headless", checks: [{ path: "fixture.txt" }] });
+  assert.equal(root.byAttr("role", "dialog").length, 0);
+  assert.match(root.text(), /Sesi agent/);
+  assert.match(root.text(), /Salin prompt/);
+  click("Tutup");
+  click("Buka sesi");
+  Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+  click("Hubungkan");
+  await settle();
+  assert.match(root.text(), /Salin prompt/);
+  const summary = Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
+  summary.focus();
+  status = "in_progress";
+  for (let attempt = 0; attempt < 20 && !root.text().includes("In Progress"); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.match(root.text(), /In Progress/);
+  assert.equal(root.byTag("textarea")[0], summary, "the same draft survives the status update");
+  assert.equal(doc.activeElement, summary);
+  click("Ajukan review");
+  await settle();
+  click("Tutup");
+  assert.equal(root.byAttr("aria-current", "step")[0]?.attributes["data-step"], "review");
+  assert.doesNotMatch(root.text(), /Ajukan review/);
 });
 
 test("technical identity is only inside the closed technical details", async () => {

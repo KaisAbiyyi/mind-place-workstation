@@ -4,7 +4,7 @@
 //!   header must name a loopback host on this port, so a page on another site cannot reach
 //!   it through a DNS name it controls.
 //! * **Explicit mutations.** Dispatch uses a local owner token; hook delivery uses its
-//!   dispatch credential. Browser origins can only read.
+//!   dispatch credential. Only the operator API accepts same-origin browser actions.
 //! * **Same origin by default.** A request that carries an `Origin` other than the
 //!   server's own is refused, unless that origin was allowed explicitly. No wildcard.
 //! * **Bounded.** Request heads, files, concurrent connections and time are all limited.
@@ -372,6 +372,9 @@ fn handle(shared: &Shared, stream: &mut RequestIo) -> std::io::Result<()> {
             &[],
         );
     };
+    if request.path.starts_with("/v1/operator/") {
+        return operator(shared, &request, stream, host);
+    }
     if request.method == "POST" {
         return match shared.runtime.as_ref() {
             Some(runtime) => mutate(runtime, &request, stream),
@@ -413,6 +416,82 @@ fn handle(shared: &Shared, stream: &mut RequestIo) -> std::io::Result<()> {
 }
 
 type ApiError = (u16, &'static str, String);
+
+fn operator(
+    shared: &Shared,
+    request: &Request,
+    stream: &mut RequestIo,
+    host: &str,
+) -> std::io::Result<()> {
+    let Some(runtime) = &shared.runtime else {
+        return json_error(
+            stream,
+            404,
+            "MPW_INVALID_INPUT",
+            "operator API not available",
+            &[],
+        );
+    };
+    if request
+        .origin
+        .as_ref()
+        .is_some_and(|origin| *origin != format!("http://{host}"))
+        || !request
+            .auth
+            .as_deref()
+            .and_then(|auth| auth.strip_prefix("Bearer "))
+            .is_some_and(|token| runtime.authorize_owner(token))
+    {
+        return json_error(
+            stream,
+            403,
+            "MPW_CONTRACT_VIOLATION",
+            "operator credential and same origin required",
+            &[],
+        );
+    }
+    let path = request.path.trim_start_matches("/v1/operator/");
+    let result = match request.method.as_str() {
+        "GET" => match path.split('/').collect::<Vec<_>>().as_slice() {
+            ["task", project, kind, name] if slug(project) && slug(kind) && slug(name) => {
+                runtime.operator_task(&format!("{project}/{kind}/{name}"))
+            }
+            ["pace"] => runtime.operator_pace(),
+            ["chat"] => Ok(crate::chat::capabilities()),
+            ["chat", id] => runtime.chat.result(id),
+            ["templates", project] if slug(project) => runtime.operator_templates(project),
+            ["terminal", dispatch] => number_u64(request, "offset", 0)
+                .map_err(|(_, _, message)| MpwError::InvalidInput(message))
+                .and_then(|offset| runtime.pty_read(dispatch, offset, 0)),
+            _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
+        },
+        "POST" if request.content_type.as_deref() == Some("application/json") => match path {
+            "dispatch" => {
+                decode::<DispatchRequest>(&request.body).and_then(|body| runtime.dispatch(body))
+            }
+            "input" => {
+                decode::<PtyInputRequest>(&request.body).and_then(|body| runtime.pty_input(body))
+            }
+            "resume" => {
+                decode::<ResumeRequest>(&request.body).and_then(|body| runtime.resume(body))
+            }
+            "done" => decode(&request.body).and_then(|body| runtime.operator_done(body)),
+            "templates" => decode(&request.body).and_then(|body| runtime.save_template(body)),
+            "chat" => decode(&request.body).and_then(|body| runtime.start_chat(body)),
+            _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
+        },
+        _ => {
+            return json_error(
+                stream,
+                400,
+                "MPW_INVALID_INPUT",
+                "expected GET or JSON POST",
+                &[],
+            )
+        }
+    };
+    mutation_response(stream, result)
+}
 
 fn mutate(
     runtime: &Arc<Runtime>,
@@ -476,6 +555,10 @@ fn mutate(
         }
         _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
     };
+    mutation_response(stream, result)
+}
+
+fn mutation_response(stream: &mut RequestIo, result: Result<Value>) -> std::io::Result<()> {
     match result {
         Ok(value) => respond(
             stream,
