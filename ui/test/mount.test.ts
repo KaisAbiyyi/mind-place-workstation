@@ -274,7 +274,7 @@ test("a read-only client has no operator controls", async () => {
   assert.doesNotMatch(root.text(), /Kerjakan task ini|Salin prompt|Chat dengan agent|Rencanakan dengan planner/);
 });
 
-test("project chat sends the selected provider, model and effort through the daemon client", async () => {
+test("project chat sends the selected provider, model and effort through the daemon client", async (context) => {
   const requests: unknown[] = [];
   const transport = createHttpDaemonClient("http://127.0.0.1:7474", async (url, init) => {
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture");
@@ -291,6 +291,7 @@ test("project chat sends the selected provider, model and effort through the dae
     ...fakeClient().client, operator: transport.operator!,
     project: async () => { tick += 1; return { ...projectView(), generated_at_ms: NOW + tick, name: tick < 4 ? "Demo" : "Demo renamed" }; },
   }, { refreshMs: 20 });
+  context.after(() => handle.destroy());
   root.byFid("home-project:demo").click();
   await settle();
   const click = (label: string) => root.byTag("button").find((node) => node.text() === label)!.click();
@@ -312,10 +313,9 @@ test("project chat sends the selected provider, model and effort through the dae
     effort: "high", prompt: "Summarize the example." }]);
   assert.match(root.text(), /<b>Plain text answer<\/b>/);
   assert.equal(root.byTag("b").length, 0);
-  handle.destroy();
 });
 
-test("operator controls dispatch a task and submit it for review", async () => {
+test("operator controls dispatch a task and submit it for review", async (context) => {
   const { client } = fakeClient();
   let status: "ready" | "claimed" | "in_progress" | "review" = "ready";
   let observed: unknown;
@@ -348,6 +348,7 @@ test("operator controls dispatch a task and submit it for review", async () => {
       terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
     },
   }, { refreshMs: 25 });
+  context.after(() => handle.destroy());
   const click = (label: string) => {
     const target = root.byTag("button").find((node) => node.text() === label);
     assert.ok(target, label);
@@ -379,7 +380,9 @@ test("operator controls dispatch a task and submit it for review", async () => {
   const summary = Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
   summary.focus();
   status = "in_progress";
-  await settle();
+  for (let attempt = 0; attempt < 20 && !root.text().includes("In Progress"); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   assert.match(root.text(), /In Progress/);
   assert.equal(root.byTag("textarea")[0], summary, "the same draft survives the status update");
   assert.equal(doc.activeElement, summary);
@@ -388,7 +391,6 @@ test("operator controls dispatch a task and submit it for review", async () => {
   click("Tutup");
   assert.equal(root.byAttr("aria-current", "step")[0]?.attributes["data-step"], "review");
   assert.doesNotMatch(root.text(), /Ajukan review/);
-  handle.destroy();
 });
 
 test("technical identity is only inside the closed technical details", async () => {
