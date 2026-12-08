@@ -248,8 +248,26 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
     );
     assert_eq!(status, 200, "{history}");
     let first = history[0]["version"].as_str().unwrap().to_owned();
+    let view = project
+        .root()
+        .join(".mindplace/views")
+        .join(format!("{}.md", first.to_ascii_uppercase()));
+    assert!(view.is_file());
+    mpw_core::op_log::verify(project.root(), "HEAD").unwrap();
+    fs::remove_file(&view).unwrap();
+    let (retry_status, retried) =
+        operator_request(server.addr, "/v1/operator/templates", &auth, Some(template));
+    assert_eq!(retry_status, 200, "{retried}");
+    assert_eq!(retried, history);
+    assert!(view.is_file());
     assert_eq!(
-        operator_request(server.addr, "/v1/operator/templates", &auth, Some(template)).0,
+        operator_request(
+            server.addr,
+            "/v1/operator/templates",
+            &auth,
+            Some(json!({"project":"demo","previous":null,"text":"A stale conflicting edit."}))
+        )
+        .0,
         409
     );
     let (status, history) = operator_request(
@@ -262,6 +280,7 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
     assert_eq!(history[1]["previous"], first);
     assert_eq!(history[0]["head"], false);
     assert_eq!(history[1]["head"], true);
+    mpw_core::op_log::verify(project.root(), "HEAD").unwrap();
     let log = mpw_core::op_log::read_records(project.root()).unwrap();
     assert!(
         log.iter().any(|line| matches!(&line.record,
@@ -471,8 +490,8 @@ fn headless_adapters_drive_hook_status_and_claude_stop_blocks_early_finish() {
                 ("CLAUDE_CODE_TEST_SESSION", Path::new("parent-only")),
                 ("CLAUDE_CODE_OAUTH_TOKEN", Path::new("fixture-auth")),
                 ("ANTHROPIC_TEST_TOKEN", Path::new("fixture-token")),
-                ("ANTHROPIC_API_KEY", Path::new("fixture-not-for-runner")),
-                ("OPENAI_API_KEY", Path::new("fixture-not-for-runner")),
+                ("ANTHROPIC_API_KEY", Path::new("fixture-runner-key")),
+                ("OPENAI_API_KEY", Path::new("fixture-runner-key")),
                 (
                     "MPW_CHAT_ANTHROPIC_API_KEY",
                     Path::new("fixture-not-for-runner"),

@@ -1,4 +1,4 @@
-use crate::runtime::{read_bounded, unavailable, Runtime};
+use crate::runtime::{unavailable, Runtime};
 use mpw_core::claims::{Clock, SystemClock};
 use mpw_core::record::{CnfRecord, Evidence, NodeKind, Relation};
 use mpw_core::{op_log, MpwError, Result, SqliteStore};
@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
 
 const MAX_BODY: usize = 4096;
 
@@ -24,13 +23,6 @@ struct Version {
     previous: Option<String>,
     text: String,
     head: bool,
-}
-
-#[derive(Deserialize)]
-struct LegacyVersion {
-    version: u32,
-    previous: Option<u32>,
-    text: String,
 }
 
 fn scope(project: &str) -> Result<String> {
@@ -134,47 +126,10 @@ fn session_id(timestamp: i64) -> Result<String> {
 }
 
 impl Runtime {
-    fn legacy_templates(&self, project: &str) -> Result<Vec<Version>> {
-        let directory = self.project.join(".mindplace/prompt-templates");
-        let path = directory.join(format!("{project}.json"));
-        if fs::symlink_metadata(&directory).is_ok_and(|meta| !meta.is_dir() || meta.is_symlink()) {
-            return Err(MpwError::ContractViolation(
-                "invalid legacy template directory".into(),
-            ));
-        }
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(unavailable(error)),
-            Ok(meta) if !meta.is_file() || meta.is_symlink() => {
-                return Err(MpwError::ContractViolation(
-                    "invalid legacy template file".into(),
-                ));
-            }
-            Ok(_) => {}
-        }
-        let input = read_bounded(File::open(path).map_err(unavailable)?, 4 * 1024 * 1024)?;
-        let entries: Vec<LegacyVersion> = serde_json::from_slice(&input).map_err(unavailable)?;
-        let head = entries.last().map(|entry| entry.version);
-        Ok(entries
-            .into_iter()
-            .map(|entry| Version {
-                version: entry.version.to_string(),
-                previous: entry.previous.map(|id| id.to_string()),
-                text: entry.text,
-                head: Some(entry.version) == head,
-            })
-            .collect())
-    }
-
     fn template_history(&self, project: &str) -> Result<Vec<Version>> {
         let mut index = SqliteStore::open_in_memory()?;
         index.rebuild(&self.project)?;
-        let versions = history(&index, project)?;
-        if versions.is_empty() {
-            self.legacy_templates(project)
-        } else {
-            Ok(versions)
-        }
+        history(&index, project)
     }
 
     pub(crate) fn operator_templates(&self, project: &str) -> Result<Value> {
@@ -206,17 +161,15 @@ impl Runtime {
         {
             return Err(MpwError::InvalidInput("unknown project".into()));
         }
-        let projected = history(&index, &edit.project)?;
-        let legacy = if projected.is_empty() {
-            self.legacy_templates(&edit.project)?
-        } else {
-            Vec::new()
-        };
-        let current = if legacy.is_empty() {
-            &projected
-        } else {
-            &legacy
-        };
+        let current = history(&index, &edit.project)?;
+        // A retry after the append succeeded can still repair a failed view write.
+        if current
+            .iter()
+            .any(|entry| entry.head && entry.previous == edit.previous && entry.text == edit.text)
+        {
+            op_log::generate_views(&self.project)?;
+            return Ok(json!(current));
+        }
         if match edit.previous.as_deref() {
             Some(previous) => !current
                 .iter()
@@ -236,24 +189,9 @@ impl Runtime {
             .unwrap_or_default();
         let session = session_id(SystemClock.now_ms().max(last.saturating_add(1)))?;
         let version = session.to_ascii_lowercase();
-        let mut records: Vec<_> = legacy
-            .into_iter()
-            .map(|entry| {
-                template_record(
-                    &prefix,
-                    &entry.version,
-                    entry.previous.as_deref(),
-                    entry.text,
-                )
-            })
-            .collect();
-        records.push(template_record(
-            &prefix,
-            &version,
-            edit.previous.as_deref(),
-            edit.text,
-        ));
-        op_log::append_records(&self.project, &session, &records)?;
+        let record = template_record(&prefix, &version, edit.previous.as_deref(), edit.text);
+        op_log::append_records(&self.project, &session, &[record])?;
+        op_log::generate_views(&self.project)?;
         self.operator_templates(&edit.project)
     }
 }

@@ -466,7 +466,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     if (view.name === "task" && detail !== null) {
       if (detail.value === null) return [notFound(e)];
       if (client.operator !== undefined) {
-        actions ??= taskActions(e, detail.value, client.operator, () => void load(), render);
+        actions ??= taskActions(e, detail.value, client.operator, () => void load(), render, () => doc.activeElement);
         actions.update(detail.value);
       }
       return actions?.sessionView ? [actions.node] : renderTask(e, detail.value, actions?.node);

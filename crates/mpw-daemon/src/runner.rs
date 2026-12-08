@@ -290,8 +290,6 @@ fn base_spec(
         OsString::from("GH_TOKEN"),
         OsString::from("MPW_CHAT_ANTHROPIC_API_KEY"),
         OsString::from("MPW_CHAT_OPENAI_API_KEY"),
-        OsString::from("ANTHROPIC_API_KEY"),
-        OsString::from("OPENAI_API_KEY"),
     ];
     match kind {
         RunnerKind::Claude => {

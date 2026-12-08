@@ -29,6 +29,7 @@ export interface DomNode {
   focus(): void;
   contains?(node: DomNode): boolean;
   querySelectorAll?(selector: string): ArrayLike<DomNode>;
+  getClientRects?(): { readonly length: number };
   scrollTop?: number;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;

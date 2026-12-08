@@ -317,17 +317,18 @@ test("project chat sends the selected provider, model and effort through the dae
 
 test("operator controls dispatch a task and submit it for review", async () => {
   const { client } = fakeClient();
-  let status: "ready" | "claimed" | "review" = "ready";
+  let status: "ready" | "claimed" | "in_progress" | "review" = "ready";
   let observed: unknown;
   const session = { dispatch: "fixture", worktree: "worktree", runner: "copy-prompt", mode: "headless",
     pty_alive: false, resumable: false, note: null, source: null, model: null, effort: null } as const;
-  const { root, handle } = await mounted({
+  const { root, handle, doc } = await mounted({
     ...client,
     task: async () => taskDetail({ status }),
     operator: {
       task: async (token) => {
         assert.equal(token, "test-operator");
-        return { session: status === "ready" ? null : session, copy_prompt: status === "claimed" ? "Work on the fixture." : null,
+        return { session: status === "ready" ? null : session, status,
+          copy_prompt: status === "claimed" || status === "in_progress" ? "Work on the fixture." : null,
           checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null };
       },
       pace: async () => [],
@@ -346,7 +347,7 @@ test("operator controls dispatch a task and submit it for review", async () => {
       resume: async () => undefined,
       terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
     },
-  });
+  }, { refreshMs: 25 });
   const click = (label: string) => {
     const target = root.byTag("button").find((node) => node.text() === label);
     assert.ok(target, label);
@@ -357,8 +358,10 @@ test("operator controls dispatch a task and submit it for review", async () => {
   click("Kerjakan");
   assert.equal(root.byAttr("role", "dialog").length, 1);
   Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+  root.byTag("button").find((node) => node.text() === "Hubungkan")?.focus();
   click("Hubungkan");
   await settle();
+  assert.equal(doc.activeElement, root.byTag("input")[0], "focus moves to the first field in the dialog");
   Object.assign(root.byTag("input")[0]!, { value: "Alvin" });
   Object.assign(root.byTag("input")[2]!, { value: "fixture.txt" });
   click("Mulai dispatch");
@@ -373,7 +376,13 @@ test("operator controls dispatch a task and submit it for review", async () => {
   click("Hubungkan");
   await settle();
   assert.match(root.text(), /Salin prompt/);
-  Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
+  const summary = Object.assign(root.byTag("textarea")[0]!, { value: "Checked fixture" });
+  summary.focus();
+  status = "in_progress";
+  await settle();
+  assert.match(root.text(), /In Progress/);
+  assert.equal(root.byTag("textarea")[0], summary, "the same draft survives the status update");
+  assert.equal(doc.activeElement, summary);
   click("Ajukan review");
   await settle();
   click("Tutup");

@@ -193,13 +193,11 @@ fn main() {
     if claude {
         assert!(std::env::var_os("CLAUDECODE").is_none());
         assert!(std::env::var_os("CLAUDE_CODE_TEST_SESSION").is_none());
-        for key in [
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
-            "MPW_CHAT_ANTHROPIC_API_KEY",
-            "MPW_CHAT_OPENAI_API_KEY",
-        ] {
+        for key in ["MPW_CHAT_ANTHROPIC_API_KEY", "MPW_CHAT_OPENAI_API_KEY"] {
             assert!(std::env::var_os(key).is_none(), "{key}");
+        }
+        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
+            assert_eq!(std::env::var(key).as_deref(), Ok("fixture-runner-key"));
         }
         assert_eq!(
             std::env::var("CLAUDE_CODE_OAUTH_TOKEN").as_deref(),

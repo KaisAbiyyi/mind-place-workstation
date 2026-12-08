@@ -182,7 +182,8 @@ aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
 - **Chat proyek** mengirim percakapan yang diketik operator ke API Anthropic
   atau OpenAI. Daemon memakai `MPW_CHAT_ANTHROPIC_API_KEY` atau
   `MPW_CHAT_OPENAI_API_KEY` dari environment dan menampilkan provider yang
-  tersedia. Kredensial chat hanya dibaca oleh klien HTTP daemon. Operator memilih
+  tersedia. Kredensial chat hanya dibaca oleh klien HTTP daemon. Runner dapat
+  memakai `ANTHROPIC_API_KEY` atau `OPENAI_API_KEY` sendiri. Operator memilih
   model dan effort. Input chat dan jawaban berada di memori selama tampilan
   dibuka. Dispatch dan alur review dapat dijalankan secara terpisah dari chat.
 
