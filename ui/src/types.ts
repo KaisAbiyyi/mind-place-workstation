@@ -57,8 +57,16 @@ export interface LanePage {
   readonly tasks: readonly TaskItem[];
 }
 
+export type NeedsYouKind =
+  | "question"
+  | "review"
+  | "blocked"
+  | "changes_requested"
+  | "ci_red"
+  | "lease_expired";
+
 export interface NeedsYouItem {
-  readonly kind: "question" | "review" | "blocked";
+  readonly kind: NeedsYouKind;
   readonly task: string;
   readonly title: string;
   readonly text: string;
@@ -79,8 +87,19 @@ export interface ProjectSummary {
   readonly done_last_7_days: number;
 }
 
+/** Whether phone notifications are on. Never a topic, token, chat or server address. */
+export interface NotificationStatus {
+  readonly active: boolean;
+  readonly ntfy: boolean;
+  readonly telegram: boolean;
+  /** A target is half set. */
+  readonly misconfigured: boolean;
+}
+
 export interface HomeView {
   readonly generated_at_ms: number;
+  /** Absent from an older daemon. */
+  readonly notifications?: NotificationStatus;
   readonly projects: readonly ProjectSummary[];
   readonly needs_you: readonly NeedsYouItem[];
   readonly in_progress: readonly { readonly project: string; readonly tasks: readonly TaskItem[] }[];

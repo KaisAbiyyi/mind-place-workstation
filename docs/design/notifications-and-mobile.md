@@ -44,7 +44,24 @@ Alamat server harus `https://`; `http://` hanya untuk loopback (server lokal ata
 
 **Perintah.** `mpw notify test [--kind <jenis>|all]` mengirim satu pesan uji per jenis ke tiap target; pakai ini untuk memeriksa HP. `mpw notify run [--once] [--backfill] [--interval <detik>]` menunggu dan mengirim. `mpw notify status` menampilkan target, jumlah terkirim, menunggu, menyerah, dan galat terakhir.
 
-**Belum ada.** Notifier berjalan sebagai proses sendiri; belum dipasang di dalam daemon. `lease_expired` baru muncul bila ada yang menyapu lease (daemon, `mpw task list`). `ci_red` hanya untuk task dengan PR yang sudah ditarik mirror, dan belum menghitung "merah beruntun". Tidak ada aksi dari HP (itu fase 2). Inbox Needs You di UI menyusul setelah UI v2 (WP21); daftar yang sama sudah tampil di halaman utama UI v1.
+**Belum ada.** Notifier berjalan sebagai proses sendiri; belum dipasang di dalam daemon. `lease_expired` baru muncul bila ada yang menyapu lease (daemon, `mpw task list`). `ci_red` hanya untuk task dengan PR yang sudah ditarik mirror, dan belum menghitung "merah beruntun". Tidak ada aksi dari HP (itu fase 2). Inbox Needs You di UI: lihat bagian berikut.
+
+### Inbox Needs You di UI (WP16 bagian 2)
+
+Beranda (`s-home`) menampilkan inbox **Butuh kamu** dari `GET /v1/home` (`needs_you`, yang menunggu paling lama di atas, paling banyak 50). Satu baris per hal yang butuh seseorang, dengan tag, kata-kata, siapa, dan lama menunggu; mengklik baris membuka task-nya.
+
+| `kind` | Tag (ID) | Sumber |
+| --- | --- | --- |
+| `question` | Pertanyaan | pertanyaan worker yang belum dijawab |
+| `review` | Menunggu review | task berstatus Review |
+| `blocked` | Blocked | task berstatus Blocked |
+| `changes_requested` | Perlu perbaikan | transisi terakhir task adalah `rework` (review meminta perubahan) dan worker belum mengajukan lagi; teks = catatan reviewer |
+| `ci_red` | CI merah | PR terbuka dari task yang sedang jalan punya check merah menurut mirror GitHub (tanpa mirror, tidak ada baris ini) |
+| `lease_expired` | Lease habis | transisi terakhir task adalah `expire` dan task masih Ready; hilang begitu ada yang mengambilnya lagi |
+
+Jenisnya sama dengan event notifikasi di atas, tetapi inbox adalah **keadaan sekarang** (satu baris hilang ketika sebabnya selesai), sedangkan notifikasi adalah **kejadian** (sekali per event). Pembacaan `ci_red` memakai fungsi yang sama dengan notifier (`mpw_notify::collect::red_ci`).
+
+`/v1/home` juga memuat `notifications: {active, ntfy, telegram, misconfigured}` dari environment daemon, supaya UI bisa berkata apakah HP akan diberi tahu. Isinya hanya ya/tidak: topic, token, chat id, dan alamat server tidak pernah masuk ke respons (ada tes yang mencari rahasia di seluruh JSON). `misconfigured` berarti satu target setengah terisi (token Telegram tanpa chat); UI menampilkannya sebagai peringatan tanpa menyebut nilainya. Perhatikan bahwa yang dilihat adalah environment **daemon**, bukan environment proses `mpw notify run`: kalau keduanya dijalankan dengan environment berbeda, baris status bisa berbeda dari kenyataan pengiriman.
 
 ## Fase 2: app mobile
 

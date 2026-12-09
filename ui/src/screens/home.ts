@@ -1,6 +1,6 @@
 import type { DomNode } from "../dom.ts";
 import { codeOf, formatDuration, projectOf, statusLabel } from "../format.ts";
-import { emptyState, listCard, listRow, tag } from "../kit/primitives.ts";
+import { banner, emptyState, listCard, listRow, tag } from "../kit/primitives.ts";
 import type { HomeView, NeedsYouItem, ProjectSummary, TaskItem } from "../types.ts";
 import { fid, statusTag, type Env, warningTags } from "./common.ts";
 
@@ -17,7 +17,11 @@ function section(env: Env, id: string, title: string, ...body: (DomNode | null)[
 function needsRow(env: Env, item: NeedsYouItem): DomNode {
   const { i18n, now } = env;
   const project = env.projectName(projectOf(item.task));
+  // Red checks and a lost lease carry no text of their own: say what happened.
+  const said =
+    item.kind === "ci_red" ? i18n.t("needs.ci") : item.kind === "lease_expired" ? i18n.t("needs.lease") : null;
   const meta = [
+    said,
     codeOf(item.task),
     project,
     item.by,
@@ -32,6 +36,27 @@ function needsRow(env: Env, item: NeedsYouItem): DomNode {
     onClick: () => env.nav.openTask(item.task, `needs:${item.task}:${item.kind}`),
     attrs: { "data-kind": item.kind, "data-task": item.task, ...fid(`needs:${item.task}:${item.kind}`) },
   });
+}
+
+/** Whether phone notifications are on, as one quiet line (a warning when set up wrongly). */
+function notifyStatus(env: Env, home: HomeView): DomNode | null {
+  const status = home.notifications;
+  if (status === undefined) {
+    return null;
+  }
+  const { i18n } = env;
+  const { h } = env.dom;
+  if (status.misconfigured) {
+    return banner(env.dom, { tone: "warn", title: i18n.t("notify.title"), message: i18n.t("notify.misconfigured") });
+  }
+  const targets = [status.ntfy ? i18n.t("notify.ntfy") : null, status.telegram ? i18n.t("notify.telegram") : null]
+    .filter((name): name is string => name !== null)
+    .join(", ");
+  return h(
+    "p",
+    { class: "mpw-meta", attrs: { "data-notify": status.active ? "on" : "off" } },
+    status.active ? i18n.t("notify.on", { targets }) : i18n.t("notify.off"),
+  );
 }
 
 function workRow(env: Env, task: TaskItem): DomNode {
@@ -101,6 +126,7 @@ export function renderHome(env: Env, home: HomeView): DomNode[] {
     env,
     "mpw-needs",
     i18n.t("home.needs"),
+    notifyStatus(env, home),
     home.needs_you.length === 0
       ? emptyState(env.dom, { title: i18n.t("home.needs.empty.title"), body: i18n.t("home.needs.empty.body") })
       : listCard(env.dom, home.needs_you.map((item) => needsRow(env, item)), { "data-list": "needs" }),

@@ -18,6 +18,8 @@ export type {
   OperatorTask,
   PaceWarning,
   NeedsYouItem,
+  NeedsYouKind,
+  NotificationStatus,
   ProjectSummary,
   ProjectView,
   RoleBudget,
