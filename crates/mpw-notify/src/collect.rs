@@ -86,15 +86,22 @@ pub fn collect_changes(
     Ok(changes)
 }
 
+/// A task whose open pull request has red checks, and the commit they are red on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RedCi {
+    pub task: String,
+    pub head_sha: String,
+}
+
 /// Open pull requests of tasks in progress whose checks are red, as last pulled by the GitHub
-/// mirror. One event per task and head commit: a new red commit is news, the same one is not.
-pub fn collect_ci(root: &Path, claims: &ClaimStore) -> Result<Vec<Noticed>> {
+/// mirror. Nothing when there is no mirror.
+pub fn red_ci(root: &Path, claims: &ClaimStore) -> Result<Vec<RedCi>> {
     let path = Mirror::project_mirror_path(root);
     if !path.is_file() {
         return Ok(Vec::new());
     }
     let mirror = Mirror::open_project(root, MirrorConfig::default())?;
-    let mut noticed = Vec::new();
+    let mut red = Vec::new();
     for state in claims.states()? {
         if !matches!(
             state.status,
@@ -108,14 +115,25 @@ pub fn collect_ci(root: &Path, claims: &ClaimStore) -> Result<Vec<Noticed>> {
         let sha = &pr.pull.head_sha;
         let hex = !sha.is_empty() && sha.len() <= 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
         if pr.lifecycle() == "open" && hex && pr.checks_summary().rollup == ChecksRollup::Failure {
-            if let Ok(notification) =
-                Notification::new(EventKind::CiRed, Detail::CiFailing, &state.task)
-            {
-                noticed.push(Noticed {
-                    id: format!("ci:{}:{}", state.task, sha.to_ascii_lowercase()),
-                    notification,
-                });
-            }
+            red.push(RedCi {
+                task: state.task.clone(),
+                head_sha: sha.to_ascii_lowercase(),
+            });
+        }
+    }
+    Ok(red)
+}
+
+/// One event per task and head commit: a new red commit is news, the same one is not.
+pub fn collect_ci(root: &Path, claims: &ClaimStore) -> Result<Vec<Noticed>> {
+    let mut noticed = Vec::new();
+    for red in red_ci(root, claims)? {
+        if let Ok(notification) = Notification::new(EventKind::CiRed, Detail::CiFailing, &red.task)
+        {
+            noticed.push(Noticed {
+                id: format!("ci:{}:{}", red.task, red.head_sha),
+                notification,
+            });
         }
     }
     Ok(noticed)

@@ -18,4 +18,4 @@ pub mod service;
 pub use adapters::{Ntfy, Telegram};
 pub use http::Secret;
 pub use outbox::{Counts, Outbox};
-pub use service::{send_tests, PassReport, Service, Settings};
+pub use service::{send_tests, PassReport, Service, Settings, Summary};

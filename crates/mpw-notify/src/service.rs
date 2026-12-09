@@ -31,6 +31,21 @@ pub struct Settings {
     pub telegram: Option<TelegramSettings>,
 }
 
+/// Whether phone notifications are on, as the UI may show it: no secret of any kind.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Summary {
+    pub ntfy: bool,
+    pub telegram: bool,
+    /// A target is half set (for example a Telegram token without a chat).
+    pub misconfigured: bool,
+}
+
+impl Summary {
+    pub const fn active(&self) -> bool {
+        self.ntfy || self.telegram
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NtfySettings {
     pub server: String,
@@ -76,6 +91,33 @@ impl Settings {
             }
         };
         Ok(Self { ntfy, telegram })
+    }
+
+    /// Which targets are set, and nothing that could identify or reach them: no topic, token,
+    /// chat id or server address. Safe to hand to a UI.
+    pub fn summary(&self) -> Summary {
+        Summary {
+            ntfy: self.ntfy.is_some(),
+            telegram: self.telegram.is_some(),
+            misconfigured: false,
+        }
+    }
+
+    /// [`Settings::summary`] of the environment. A half-set target (a Telegram token without a
+    /// chat, say) is reported as `misconfigured`, not as an error and not with its text.
+    pub fn summary_from_env() -> Summary {
+        Self::summary_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    pub fn summary_from_lookup(get: impl Fn(&str) -> Option<String>) -> Summary {
+        Self::from_lookup(get).map_or(
+            Summary {
+                ntfy: false,
+                telegram: false,
+                misconfigured: true,
+            },
+            |settings| settings.summary(),
+        )
     }
 
     /// The adapters these settings describe. Fails when there are none.

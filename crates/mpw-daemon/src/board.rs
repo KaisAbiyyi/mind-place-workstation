@@ -22,6 +22,8 @@ use mpw_core::record::NodeKind;
 use mpw_core::ruleset::{ChainEntry, RuleChange, RuleScope};
 use mpw_core::status::Transition;
 use mpw_core::{MpwError, Result, SqliteStore};
+use mpw_notify::collect::red_ci;
+use mpw_notify::{Settings, Summary};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,8 +100,15 @@ impl Board {
         })
     }
 
-    /// The home view: projects, what needs a person, what is running, what runs long.
+    /// The home view: projects, what needs a person, what is running, what runs long. The
+    /// notification targets come from the environment.
     pub fn home(&self, now_ms: i64) -> Result<Value> {
+        self.home_with(now_ms, Settings::summary_from_env())
+    }
+
+    /// [`Board::home`] with the notification summary given, so tests need not touch the
+    /// environment of the whole process.
+    pub fn home_with(&self, now_ms: i64, notifications: Summary) -> Result<Value> {
         let view = self.view()?;
         let signals = view.signals(now_ms)?;
         let by_key: BTreeMap<&str, &TaskNode> = view
@@ -199,6 +208,51 @@ impl Board {
                 running_long.push(item);
             }
         }
+        for (task, event) in view.latest_events()? {
+            let (kind, text) = match event.transition {
+                // Review asked for changes and nobody has submitted again.
+                Transition::Rework => ("changes_requested", event.note.as_deref()),
+                // The lease ran out and nobody has taken the task back.
+                Transition::Expire if matches!(by_key.get(task.as_str()), Some(t) if t.status == TaskStatus::Ready) => {
+                    ("lease_expired", None)
+                }
+                _ => continue,
+            };
+            if !by_key.contains_key(task.as_str()) {
+                continue;
+            }
+            needs_you.push((
+                event.at_ms,
+                json!({
+                    "kind": kind,
+                    "task": task,
+                    "title": title_of(&by_key, &task),
+                    "text": text.map(clip).unwrap_or_default(),
+                    "by": (!event.actor.is_empty()).then(|| clip(&event.actor)),
+                    "since_ms": event.at_ms,
+                }),
+            ));
+        }
+        // Red checks on an open pull request, as the GitHub mirror last saw them. The mirror
+        // is optional; without one, or when it cannot be read, there is simply nothing here.
+        for red in red_ci(&self.root, &view.claims).unwrap_or_default() {
+            if let Some(task) = by_key.get(red.task.as_str()) {
+                let since = signals
+                    .get(&red.task)
+                    .map_or(now_ms, |signal| signal.since_ms);
+                needs_you.push((
+                    since,
+                    json!({
+                        "kind": "ci_red",
+                        "task": red.task,
+                        "title": clip(&task.title),
+                        "text": "",
+                        "by": Value::Null,
+                        "since_ms": since,
+                    }),
+                ));
+            }
+        }
         needs_you.sort_by(|a, b| a.0.cmp(&b.0));
         needs_you.truncate(MAX_NEEDS_YOU);
 
@@ -211,6 +265,14 @@ impl Board {
                 .map(|(project, tasks)| json!({ "project": project, "tasks": tasks }))
                 .collect::<Vec<_>>(),
             "running_long": running_long,
+            // Whether phone notifications are on. Only yes or no: never a topic, token,
+            // chat id or server address.
+            "notifications": {
+                "active": notifications.active(),
+                "ntfy": notifications.ntfy,
+                "telegram": notifications.telegram,
+                "misconfigured": notifications.misconfigured,
+            },
             "thresholds": {
                 "stale_heartbeat_ms": STALE_HEARTBEAT_MS,
                 "max_review_loops": MAX_REVIEW_LOOPS,
@@ -482,6 +544,26 @@ impl View {
         } else {
             Err(MpwError::InvalidInput(format!("no project '{id}'")))
         }
+    }
+
+    /// The latest transition of every task that has one.
+    fn latest_events(&self) -> Result<BTreeMap<String, TaskEvent>> {
+        const PAGE: usize = 1000;
+        let mut latest = BTreeMap::new();
+        let mut after = 0;
+        loop {
+            let page = self.claims.events_after(after, PAGE)?;
+            let Some(last) = page.last() else { break };
+            after = last.seq;
+            let full = page.len() == PAGE;
+            for event in page {
+                latest.insert(event.task.clone(), event);
+            }
+            if !full {
+                break;
+            }
+        }
+        Ok(latest)
     }
 
     fn open_questions(&self) -> Result<Vec<mpw_core::worker::Question>> {
