@@ -173,8 +173,24 @@ aksi browser asal sama dengan token itu. Jalur CLI dan hook tetap terpisah.
   yang sama dengan perintah worker.
 - **Review** menampilkan checkpoint, ruleset yang dipin, rework, ledger, dan
   PR/CI yang tersedia pada mirror. Jika mirror memiliki PR, prompt reviewer
-  menggunakan SHA head yang dilaporkan mirror. Review independen dan
-  penyelesaian task tetap memakai alur reviewer di luar panel.
+  menggunakan SHA head yang dilaporkan mirror.
+- **Keputusan review (WP12 bagian 2).** Saat task berstatus Review, panel review
+  memuat formulir keputusan: nama reviewer, catatan, lalu **Setujui, tandai
+  selesai** (`Review → Done`) atau **Minta perbaikan** (`Review → In Progress`,
+  catatan wajib). Keduanya memanggil `POST /v1/operator/complete` dan
+  `POST /v1/operator/rework` dengan `{task, dispatch, reviewer, note?}`
+  (`deny_unknown_fields`; token operator dan origin yang sama, seperti jalur
+  operator lainnya). `dispatch` adalah yang sedang direview (`review.dispatch`
+  pada `GET /v1/operator/task/...`), jadi keputusan atas dispatch lama ditolak
+  409 oleh fencing. Daemon menolak (403) reviewer yang sama dengan pemegang
+  dispatch (`review.implementor`, dibandingkan tanpa memperhatikan huruf besar
+  dan spasi tepi): engine hanya mencatat reviewer, jadi aturan independensi
+  ditegakkan di sini. Daemon tidak bisa membuktikan siapa reviewer sebenarnya;
+  pemeriksaan ini mencegah salah langkah, bukan penyamaran. Task yang tidak
+  sedang Review menjawab 409, begitu pula keputusan kedua atas task yang sudah
+  Done. Draf nama dan catatan bertahan saat polling, dan setelah Done detail task
+  serta board proyek diperbarui tanpa reload: task yang menunggunya terbuka.
+  Merge PR dan review kode tetap memakai alur reviewer independen di GitHub.
 - **Template prompt proyek** menyimpan setiap versi sebagai node CNF
   `kind: artifact` dengan relasi `supersedes` di `.mindplace/log/`. Dispatch
   memilih satu versi tertentu sebagai instruksi tambahan. Pemeriksaan

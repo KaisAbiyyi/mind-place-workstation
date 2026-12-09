@@ -343,6 +343,8 @@ test("operator controls dispatch a task and submit it for review", async (contex
         assert.deepEqual([key, dispatch, summary], ["demo/task/running", "fixture", "Checked fixture"]);
         status = "review";
       },
+      complete: async () => undefined,
+      rework: async () => undefined,
       input: async () => undefined,
       resume: async () => undefined,
       terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
@@ -391,6 +393,162 @@ test("operator controls dispatch a task and submit it for review", async (contex
   click("Tutup");
   assert.equal(root.byAttr("aria-current", "step")[0]?.attributes["data-step"], "review");
   assert.doesNotMatch(root.text(), /Ajukan review/);
+});
+
+test("Ready to Done through the UI alone: dispatch, submit, a rework, an independent approval, and the board follows", async (context) => {
+  type Status = "ready" | "claimed" | "in_progress" | "review" | "done";
+  let status: Status = "ready";
+  let reworks = 0;
+  const calls: unknown[] = [];
+  const dispatchId = "dsp-00000000000000000000000000000001";
+  const session = { dispatch: dispatchId, worktree: "worktree", runner: "copy-prompt", mode: "headless",
+    pty_alive: false, resumable: false, note: null, source: null, model: null, effort: null } as const;
+  const { client } = fakeClient();
+  const board = () => {
+    const entry = task({ key: "demo/task/running", title: "Parse the log", status });
+    const page = (tasks: ReturnType<typeof task>[]) => ({ total: tasks.length, offset: 0, has_more: false, tasks });
+    return {
+      ...projectView(),
+      lanes: {
+        last_done: page(status === "done" ? [entry] : []),
+        now: page(status === "done" ? [] : [entry]),
+        up_next: page([]),
+      },
+    };
+  };
+  const { root, handle, doc } = await mounted({
+    ...client,
+    project: async () => board(),
+    task: async () => taskDetail({
+      status, warnings: [],
+      opens: [{ key: "demo/task/ready1", title: "Next task", status: status === "done" ? "ready" : "blocked" }],
+    }),
+    operator: {
+      task: async () => ({
+        session: status === "ready" ? null : session, status, reworks,
+        copy_prompt: status === "claimed" ? "Work on the fixture." : null,
+        review: status === "review" ? { dispatch: dispatchId, implementor: "Alvin" } : null,
+        checkpoint: null, pinned_ruleset: null, ledger: null, pr: null,
+      }),
+      pace: async () => [],
+      templates: async () => [],
+      saveTemplate: async () => [],
+      dispatch: async () => {
+        status = "claimed";
+        return { dispatch: dispatchId, prompt: "Work on the fixture.", pace_warnings: [] };
+      },
+      done: async () => { status = "review"; },
+      complete: async (_token, key, dispatch, reviewer, note) => {
+        calls.push(["complete", key, dispatch, reviewer, note]);
+        if (reviewer.trim().toLowerCase() === "alvin") {
+          throw new Error("Daemon request failed with status 403: the reviewer must not be the one who did the work");
+        }
+        status = "done";
+      },
+      rework: async (_token, key, dispatch, reviewer, note) => {
+        calls.push(["rework", key, dispatch, reviewer, note]);
+        status = "in_progress";
+        reworks += 1;
+      },
+      input: async () => undefined,
+      resume: async () => undefined,
+      terminal: async () => ({ data_base64: "", next_offset: 0, alive: false, truncated: false }),
+    },
+  }, { refreshMs: 25 });
+  context.after(() => handle.destroy());
+  const click = (label: string) => {
+    const target = root.byTag("button").find((node) => node.text() === label);
+    assert.ok(target, `button ${label}`);
+    target.click();
+  };
+  const control = (label: string): FakeNode => {
+    const wrapper = root.byTag("label").find((node) => node.text().startsWith(label));
+    const found = wrapper?.children.find((child): child is FakeNode => typeof child !== "string" && child.tagName !== "span");
+    assert.ok(found, `field ${label}`);
+    return found;
+  };
+  const stepOf = () => root.byAttr("aria-current", "step")[0]?.attributes["data-step"];
+
+  // Ready -> Claimed: open the project, then the task, and start the work from the dialog.
+  root.byFid("home-project:demo").click();
+  await settle();
+  root.byFid("task:demo/task/running").click();
+  await settle();
+  click("Kerjakan");
+  Object.assign(root.byTag("input")[0]!, { value: "operator-token" });
+  click("Hubungkan");
+  await settle();
+  Object.assign(root.byTag("input")[0]!, { value: "Alvin" });
+  Object.assign(root.byTag("input")[2]!, { value: "fixture.txt" });
+  click("Mulai dispatch");
+  await settle();
+  assert.match(root.text(), /Sesi agent/);
+  assert.match(root.text(), /Claimed/);
+
+  // Claimed -> Review: the worker's summary goes in.
+  Object.assign(control("Ringkasan pekerjaan"), { value: "Checked fixture" });
+  click("Ajukan review");
+  await settle();
+  assert.match(root.text(), /Keputusan review/);
+  assert.equal(root.byAttr("aria-label", "Review").length > 0, true);
+
+  // The verdict is refused while it is incomplete, or from whoever did the work.
+  click("Setujui, tandai selesai");
+  await settle();
+  assert.match(root.text(), /Isi nama reviewer\./);
+  Object.assign(control("Nama reviewer"), { value: "Alvin" });
+  click("Minta perbaikan");
+  await settle();
+  assert.match(root.text(), /Tulis catatan apa yang perlu diperbaiki\./);
+  click("Setujui, tandai selesai");
+  await settle();
+  assert.match(root.text(), /the reviewer must not be the one who did the work/);
+  assert.equal(status, "review", "a refused verdict changes nothing");
+
+  // A half-written verdict survives the refresh timer and keeps its focus.
+  const reviewer = control("Nama reviewer");
+  const note = control("Catatan review");
+  Object.assign(note, { value: "Add the trailing newline check." });
+  note.focus();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(control("Catatan review"), note, "the same field, not a rebuilt one");
+  assert.equal(doc.activeElement, note);
+  assert.equal((reviewer as unknown as { value: string }).value, "Alvin");
+
+  // Review -> In Progress: changes requested, with the note, by an independent reviewer.
+  Object.assign(reviewer, { value: "Rina" });
+  click("Minta perbaikan");
+  await settle();
+  assert.deepEqual(calls.at(-1), ["rework", "demo/task/running", dispatchId, "Rina", "Add the trailing newline check."]);
+  assert.equal(status, "in_progress");
+  assert.match(root.text(), /Perbaikan diminta/);
+  assert.equal(root.byTag("label").some((node) => node.text().startsWith("Nama reviewer")), false, "no verdict form outside Review");
+
+  // The worker submits again, and the verdict form starts empty for the new round.
+  Object.assign(control("Ringkasan pekerjaan"), { value: "Added the newline check" });
+  click("Ajukan review");
+  await settle();
+  assert.equal((control("Nama reviewer") as unknown as { value: string }).value, "");
+
+  // Review -> Done.
+  Object.assign(control("Nama reviewer"), { value: "Rina" });
+  click("Setujui, tandai selesai");
+  await settle();
+  assert.deepEqual(calls.at(-1), ["complete", "demo/task/running", dispatchId, "Rina", undefined]);
+  assert.equal(status, "done");
+  assert.match(root.text(), /Task selesai\./);
+  assert.equal(root.byTag("label").some((node) => node.text().startsWith("Nama reviewer")), false);
+
+  // The detail shows Done and the task that was waiting on it as ready, without a reload.
+  click("Tutup");
+  await settle();
+  assert.equal(stepOf(), "done");
+  assert.match(root.byTag("aside")[0]?.text() ?? "", /READY1.*Ready/);
+
+  // And so does the board, already when the project comes back into view.
+  (root as unknown as FakeNode).key("Escape");
+  assert.equal(root.byAttr("data-lane", "last_done")[0]?.byAttr("data-task", "demo/task/running").length, 1);
+  assert.equal(root.byAttr("data-lane", "now")[0]?.byAttr("data-task", "demo/task/running").length, 0);
 });
 
 test("technical identity is only inside the closed technical details", async () => {
