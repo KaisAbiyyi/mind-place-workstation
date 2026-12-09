@@ -227,6 +227,8 @@ export interface OperatorTask {
   readonly checkpoint: string | null;
   readonly pinned_ruleset: string | null;
   readonly review_prompt?: string | null;
+  /** Set while the task is in Review: the work being judged and who did it. */
+  readonly review?: { readonly dispatch: string; readonly implementor: string | null } | null;
   readonly reworks: number;
   readonly ledger: {
     readonly source: string;
@@ -250,6 +252,10 @@ export interface OperatorClient {
   input(token: string, dispatch: string, data: string): Promise<unknown>;
   resume(token: string, dispatch: string): Promise<unknown>;
   done(token: string, task: string, dispatch: string, summary: string): Promise<unknown>;
+  /** Review → Done, accepted by `reviewer` (who must not be the one who did the work). */
+  complete(token: string, task: string, dispatch: string, reviewer: string, note?: string): Promise<unknown>;
+  /** Review → In Progress: `reviewer` asks for changes. */
+  rework(token: string, task: string, dispatch: string, reviewer: string, note: string): Promise<unknown>;
   templates(token: string, project: string): Promise<readonly PromptVersion[]>;
   saveTemplate(token: string, project: string, previous: string | null, text: string): Promise<readonly PromptVersion[]>;
 }

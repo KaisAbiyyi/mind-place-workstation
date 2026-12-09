@@ -78,6 +78,10 @@ export function createHttpDaemonClient(
     input: (token, dispatch, data) => getJson("/v1/operator/input", token, { dispatch, data }),
     resume: (token, dispatch) => getJson("/v1/operator/resume", token, { dispatch }),
     done: (token, task, dispatch, summary) => getJson("/v1/operator/done", token, { task, dispatch, summary }),
+    complete: (token, task, dispatch, reviewer, note) =>
+      getJson("/v1/operator/complete", token, { task, dispatch, reviewer, ...(note === undefined ? {} : { note }) }),
+    rework: (token, task, dispatch, reviewer, note) =>
+      getJson("/v1/operator/rework", token, { task, dispatch, reviewer, note }),
     templates: (token, project) => getJson(`/v1/operator/templates/${encodeURIComponent(project)}`, token),
     saveTemplate: (token, project, previous, text) => getJson("/v1/operator/templates", token, { project, previous, text }),
   };

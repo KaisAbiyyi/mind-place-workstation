@@ -476,6 +476,8 @@ fn operator(
                 decode::<ResumeRequest>(&request.body).and_then(|body| runtime.resume(body))
             }
             "done" => decode(&request.body).and_then(|body| runtime.operator_done(body)),
+            "complete" => decode(&request.body).and_then(|body| runtime.operator_complete(body)),
+            "rework" => decode(&request.body).and_then(|body| runtime.operator_rework(body)),
             "templates" => decode(&request.body).and_then(|body| runtime.save_template(body)),
             "chat" => decode(&request.body).and_then(|body| runtime.start_chat(body)),
             _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),

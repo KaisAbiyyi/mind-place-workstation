@@ -160,10 +160,10 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     pending = focus;
     failure = null;
     signature = "";
-    project = view.name === "project" && project?.view.id === view.id ? project : null;
-    if (view.name !== "project" && view.name !== "task") {
-      project = null;
-    }
+    // The board of a project stays in memory while the person is in it or in one of its tasks,
+    // so coming back shows it at once, and an action on a task can update it.
+    const same = view.name === "project" ? view.id : view.name === "task" ? view.project : null;
+    project = same !== null && project?.view.id === same ? project : null;
     detail = null;
     loading = true;
     render();
@@ -286,6 +286,19 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     }
     signature = next;
     render();
+  }
+
+  /** After an action changed a task: reload it, and the project board it belongs to. */
+  function refreshAfterAction(): void {
+    void load();
+    const board = project;
+    if (view.name === "task" && board !== null && board.view.id === view.project) {
+      void loadProject(board.view.id, board)
+        .then((next) => {
+          if (!disposed && project?.view.id === next.view.id) project = next;
+        })
+        .catch(() => undefined);
+    }
   }
 
   async function loadMore(state: ProjectState, lane: LaneName): Promise<void> {
@@ -466,7 +479,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     if (view.name === "task" && detail !== null) {
       if (detail.value === null) return [notFound(e)];
       if (client.operator !== undefined) {
-        actions ??= taskActions(e, detail.value, client.operator, () => void load(), render, () => doc.activeElement);
+        actions ??= taskActions(e, detail.value, client.operator, refreshAfterAction, render, () => doc.activeElement);
         actions.update(detail.value);
       }
       return actions?.sessionView ? [actions.node] : renderTask(e, detail.value, actions?.node);

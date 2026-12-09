@@ -345,6 +345,123 @@ fn operator_browser_flow_requires_same_origin_and_cannot_bypass_acceptance() {
 }
 
 #[test]
+fn operator_review_verdicts_need_the_credential_an_independent_reviewer_and_the_right_dispatch() {
+    let project = Project::new();
+    let server = Server::start(&project, &[]);
+    let token = fs::read_to_string(project.root().join(".git/mpw-daemon-owner-token")).unwrap();
+    let auth = format!(
+        "Authorization: Bearer {token}\r\nOrigin: http://{}\r\n",
+        server.addr
+    );
+    let foreign = format!("Authorization: Bearer {token}\r\nOrigin: https://example.test\r\n");
+    let task_path = "/v1/operator/task/demo/task/greeting";
+
+    // Ready -> In Progress -> Review, through the same operator API the UI uses.
+    let session = project.dispatch("copy-prompt");
+    let dispatch = session["dispatch"].as_str().unwrap().to_owned();
+    let worktree = Path::new(session["worktree"].as_str().unwrap());
+    fs::write(worktree.join("greeting.txt"), b"hello from mpw\n").unwrap();
+    let done = json!({"task": TASK, "dispatch": dispatch, "summary": "Verified greeting"});
+    let (status, result) =
+        operator_request(server.addr, "/v1/operator/done", &auth, Some(done.clone()));
+    assert_eq!(
+        (status, &result["status"]),
+        (200, &json!("review")),
+        "{result}"
+    );
+
+    // The task detail names the dispatch under review and who did the work.
+    let (_, detail) = operator_request(server.addr, task_path, &auth, None);
+    assert_eq!(detail["review"]["dispatch"], dispatch);
+    assert_eq!(detail["review"]["implementor"], "MPW test");
+
+    let verdict = json!({"task": TASK, "dispatch": dispatch, "reviewer": "Reviewer Rina"});
+    for route in ["complete", "rework"] {
+        let path = format!("/v1/operator/{route}");
+        // No credential, or a foreign origin: refused before anything is read.
+        assert_eq!(
+            operator_request(server.addr, &path, "", Some(verdict.clone())).0,
+            403
+        );
+        assert_eq!(
+            operator_request(server.addr, &path, &foreign, Some(verdict.clone())).0,
+            403
+        );
+        // The implementor cannot review their own work, whatever the letter case.
+        for name in ["MPW test", "  mpw TEST "] {
+            let own = json!({"task": TASK, "dispatch": dispatch, "reviewer": name});
+            let (status, error) = operator_request(server.addr, &path, &auth, Some(own));
+            assert_eq!(status, 403, "{route}: {error}");
+            assert_eq!(error["error"]["code"], "MPW_CONTRACT_VIOLATION");
+        }
+        // No reviewer, a malformed dispatch, and fields nobody defined.
+        for body in [
+            json!({"task": TASK, "dispatch": dispatch, "reviewer": "  "}),
+            json!({"task": TASK, "dispatch": "not-a-dispatch", "reviewer": "Rina"}),
+            json!({"task": TASK, "dispatch": dispatch, "reviewer": "Rina", "extra": true}),
+        ] {
+            let (status, error) = operator_request(server.addr, &path, &auth, Some(body.clone()));
+            assert_eq!(status, 400, "{route} {body}: {error}");
+        }
+        // A well-formed dispatch that is not the one under review is stale.
+        let other = format!("dsp-{}", "0".repeat(32));
+        let stale = json!({"task": TASK, "dispatch": other, "reviewer": "Rina"});
+        let (status, error) = operator_request(server.addr, &path, &auth, Some(stale));
+        assert_eq!(status, 409, "{route}: {error}");
+    }
+    assert_eq!(
+        decode(run(project.root(), &["task", "show", TASK, "--json"]))["status"],
+        "review",
+        "no refused verdict changed the task"
+    );
+
+    // Review -> Rework, with a note: the task goes back to work and the note is kept.
+    let rework = json!({"task": TASK, "dispatch": dispatch, "reviewer": "Reviewer Rina",
+        "note": "Add the trailing newline check."});
+    let (status, result) =
+        operator_request(server.addr, "/v1/operator/rework", &auth, Some(rework));
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["status"], "in_progress");
+    let (_, detail) = operator_request(server.addr, task_path, &auth, None);
+    assert_eq!(detail["reworks"], 1);
+    assert!(detail["review"].is_null(), "not in review any more");
+    // Nothing to review now: a verdict on a task that is not in Review is an illegal move.
+    let (status, error) = operator_request(
+        server.addr,
+        "/v1/operator/complete",
+        &auth,
+        Some(verdict.clone()),
+    );
+    assert_eq!(status, 409, "{error}");
+
+    // The worker reports again, and an independent reviewer accepts: Review -> Done.
+    let (status, result) = operator_request(server.addr, "/v1/operator/done", &auth, Some(done));
+    assert_eq!(
+        (status, &result["status"]),
+        (200, &json!("review")),
+        "{result}"
+    );
+    let (status, result) = operator_request(
+        server.addr,
+        "/v1/operator/complete",
+        &auth,
+        Some(verdict.clone()),
+    );
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["status"], "done");
+    assert_eq!(
+        decode(run(project.root(), &["task", "show", TASK, "--json"]))["status"],
+        "done"
+    );
+    // Done is final: neither verdict can be given twice.
+    for route in ["complete", "rework"] {
+        let path = format!("/v1/operator/{route}");
+        let (status, _) = operator_request(server.addr, &path, &auth, Some(verdict.clone()));
+        assert_eq!(status, 409, "{route} after done");
+    }
+}
+
+#[test]
 fn copy_prompt_gates_worker_done_and_persists_across_daemon_restart() {
     let project = Project::new();
     let server = Server::start(&project, &[]);

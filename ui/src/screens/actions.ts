@@ -29,6 +29,8 @@ export function taskActions(
   let prompt: string | null = null;
   let quota: readonly PaceWarning[] = [];
   let versions: readonly PromptVersion[] = [];
+  /** The reviewer's unfinished verdict, kept across refreshes like the worker's summary. */
+  let verdict: { dispatch: string; reviewer: ReturnType<typeof input>; note: ReturnType<typeof textarea> } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -55,6 +57,7 @@ export function taskActions(
     token = "";
     prompt = null;
     draft = undefined;
+    verdict = undefined;
     busy = false;
     open = false;
     screen = false;
@@ -258,6 +261,36 @@ export function taskActions(
         h("div", { class: "mpw-kv" }, h("dt", {}, label), h("dd", {}, text))));
   }
 
+  /** Review → Done or Review → In Progress, by a named reviewer. */
+  function verdictForm(dispatch: string): DomNode[] {
+    if (verdict?.dispatch !== dispatch) verdict = { dispatch, reviewer: input("text"), note: textarea() };
+    const current = verdict;
+    const decide = (kind: "complete" | "rework") => execute(async (active) => {
+      const reviewer = current.reviewer.value.trim();
+      const note = current.note.value.trim();
+      if (reviewer === "") throw new Error(t("action.reviewerRequired"));
+      if (kind === "rework" && note === "") throw new Error(t("action.noteRequired"));
+      if (kind === "complete") await api.complete(token, task.key, dispatch, reviewer, note === "" ? undefined : note);
+      else await api.rework(token, task.key, dispatch, reviewer, note);
+      if (!active()) return;
+      task = { ...task, status: kind === "complete" ? "done" : "in_progress" };
+      verdict = undefined;
+      await loadActivity(active);
+      if (!active()) return;
+      message.textContent = t(kind === "complete" ? "action.completed" : "action.changesRequested");
+      refresh();
+    });
+    return [
+      h("h3", { class: "ui2-h3" }, t("action.verdict")),
+      h("p", { class: "mpw-meta" }, t("action.verdictHint")),
+      field(t("action.reviewer"), current.reviewer),
+      field(t("action.reviewComment"), current.note),
+      h("div", { class: "mpw-row-tags" },
+        act(t("action.complete"), () => decide("complete"), true),
+        act(t("action.requestChanges"), () => decide("rework"))),
+    ];
+  }
+
   async function loadActivity(active: () => boolean, afterUnlock = false): Promise<void> {
     const value = await api.task(token, task.key);
     if (!active()) return;
@@ -333,6 +366,7 @@ export function taskActions(
             if (current()) message.textContent = t("action.copied");
           })));
       }
+      if (value.review) reviewPanel.push(...verdictForm(value.review.dispatch));
       reviewPanel.push(h("p", { class: "mpw-meta" }, t("action.reviewNote")));
     }
     const owner = task.status === "ready" && !screen ? input("text") : null;

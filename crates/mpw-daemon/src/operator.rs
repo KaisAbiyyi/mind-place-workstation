@@ -17,6 +17,47 @@ pub(crate) struct ReportDone {
     summary: String,
 }
 
+/// A reviewer's verdict on a task in Review (`MPW-WP12`, part 2).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewVerdict {
+    task: String,
+    /// The dispatch that was reviewed. A verdict on an older one is refused (fencing).
+    dispatch: String,
+    reviewer: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+impl ReviewVerdict {
+    /// Checks the verdict before it reaches the status machine: a valid dispatch id, a named
+    /// reviewer, and a reviewer who is not whoever did the work. The engine records the
+    /// reviewer but does not check who may review, so the independence rule is enforced here,
+    /// where the operator's input arrives.
+    fn check(&self, claims: &ClaimStore) -> Result<DispatchId> {
+        if !valid_dispatch(&self.dispatch) {
+            return Err(MpwError::InvalidInput("invalid dispatch id".into()));
+        }
+        if self.reviewer.trim().is_empty() {
+            return Err(MpwError::InvalidInput("reviewer is required".into()));
+        }
+        let dispatch = DispatchId::new(&self.dispatch);
+        if let Some(record) = claims.dispatch(&dispatch)? {
+            if record.task == self.task
+                && record
+                    .owner
+                    .trim()
+                    .eq_ignore_ascii_case(self.reviewer.trim())
+            {
+                return Err(MpwError::ContractViolation(
+                    "the reviewer must not be the one who did the work".into(),
+                ));
+            }
+        }
+        Ok(dispatch)
+    }
+}
+
 impl Runtime {
     pub(crate) fn operator_task(&self, task: &str) -> Result<Value> {
         let mut claims = ClaimStore::open_project(&self.project)?;
@@ -115,12 +156,21 @@ impl Runtime {
             .iter()
             .filter(|event| event.transition == Transition::Rework)
             .count();
+        let review = (in_review).then(|| {
+            latest.as_ref().map(|id| {
+                json!({
+                    "dispatch": id.as_str(),
+                    "implementor": dispatch.as_ref().map(|record| &record.owner),
+                })
+            })
+        });
         Ok(json!({
             "session": session,
+            "review": review.flatten(),
             "status": status,
             "copy_prompt": copy_prompt,
             "checkpoint": claims.checkpoints(task)?.last().map(|checkpoint| &checkpoint.note),
-            "pinned_ruleset": dispatch.map(|dispatch| dispatch.ruleset_hash),
+            "pinned_ruleset": dispatch.as_ref().map(|dispatch| &dispatch.ruleset_hash),
             "reworks": reworks,
             "ledger": ledger,
             "pr": pr.map(|pr| json!({
@@ -166,6 +216,27 @@ impl Runtime {
                 },
             );
         }
+        Ok(json!({"status": state.status.as_str()}))
+    }
+
+    /// `review → done`, accepted by an independent reviewer.
+    pub(crate) fn operator_complete(&self, request: ReviewVerdict) -> Result<Value> {
+        let mut claims = ClaimStore::open_project(&self.project)?;
+        let dispatch = request.check(&claims)?;
+        let state = claims.complete(&request.task, &dispatch, request.reviewer.trim())?;
+        Ok(json!({"status": state.status.as_str()}))
+    }
+
+    /// `review → in_progress`: the reviewer asks for changes, with a note.
+    pub(crate) fn operator_rework(&self, request: ReviewVerdict) -> Result<Value> {
+        let mut claims = ClaimStore::open_project(&self.project)?;
+        let dispatch = request.check(&claims)?;
+        let note = request
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|note| !note.is_empty());
+        let state = claims.rework(&request.task, &dispatch, request.reviewer.trim(), note)?;
         Ok(json!({"status": state.status.as_str()}))
     }
 }
