@@ -303,6 +303,7 @@ dependencies = [
  "getrandom 0.4.3",
  "mpw-core",
  "mpw-github",
+ "mpw-notify",
  "portable-pty",
  "serde",
  "serde_json",

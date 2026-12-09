@@ -6,6 +6,10 @@ use mpw_core::record::CnfRecord;
 use mpw_core::SqliteStore;
 use mpw_daemon::board::Board;
 use mpw_daemon::http::{Server, ServerConfig};
+use mpw_github::api::{CheckRun, Comment, GithubApi, Issue, OpenState, PullRequest, Review};
+use mpw_github::mirror::{Mirror, MirrorConfig};
+use mpw_github::{GithubError, GithubResult};
+use mpw_notify::{Settings, Summary};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -693,4 +697,276 @@ fn a_non_loopback_bind_and_a_missing_project_are_refused() {
         .err()
         .unwrap();
     assert_eq!(err.code(), "MPW_INVALID_INPUT");
+}
+
+/// A GitHub that says every pull request is open with one failing check.
+struct RedCi;
+
+impl GithubApi for RedCi {
+    fn authenticated_login(&self) -> GithubResult<String> {
+        Err(GithubError::Protocol("not used".into()))
+    }
+    fn issue(&self, _: u64) -> GithubResult<Issue> {
+        Err(GithubError::Protocol("not used".into()))
+    }
+    fn add_labels(&self, _: u64, _: &[String]) -> GithubResult<()> {
+        Ok(())
+    }
+    fn remove_label(&self, _: u64, _: &str) -> GithubResult<()> {
+        Ok(())
+    }
+    fn add_assignees(&self, _: u64, _: &[String]) -> GithubResult<()> {
+        Ok(())
+    }
+    fn remove_assignees(&self, _: u64, _: &[String]) -> GithubResult<()> {
+        Ok(())
+    }
+    fn comments(&self, _: u64) -> GithubResult<Vec<Comment>> {
+        Ok(Vec::new())
+    }
+    fn create_comment(&self, _: u64, _: &str) -> GithubResult<Comment> {
+        Err(GithubError::Protocol("not used".into()))
+    }
+    fn update_comment(&self, _: u64, _: &str) -> GithubResult<()> {
+        Ok(())
+    }
+    fn pull_request(&self, number: u64) -> GithubResult<PullRequest> {
+        Ok(PullRequest {
+            number,
+            state: OpenState::Open,
+            merged: false,
+            draft: false,
+            head_sha: "abc123def".into(),
+            title: "t".into(),
+            author: "a".into(),
+        })
+    }
+    fn check_runs(&self, _: &str) -> GithubResult<Vec<CheckRun>> {
+        Ok(vec![CheckRun {
+            name: "Rust".into(),
+            status: "completed".into(),
+            conclusion: Some("failure".into()),
+        }])
+    }
+    fn reviews(&self, _: u64) -> GithubResult<Vec<Review>> {
+        Ok(Vec::new())
+    }
+}
+
+const TOPIC: &str = "topic-SECRET-0123456789";
+const BOT: &str = "123456789:AAEhBP0av28Z-SECRET-k3XyZtUvWq0123456";
+const CHAT: &str = "-1001234567890";
+
+fn every_source_fixture() -> (TempDir, Board) {
+    let dir = TempDir::new().unwrap();
+    let mut records = vec![node("demo/topic/demo", "topic", "Demo project", json!({}))];
+    for name in ["rework", "lapse", "ci", "quiet"] {
+        records.push(task(name, "ready", 1));
+    }
+    append(dir.path(), 1, &records);
+    let clock = ManualClock(Arc::new(AtomicI64::new(NOW - 10 * HOUR)));
+    let index = {
+        let mut index = SqliteStore::open_in_memory().unwrap();
+        index.rebuild(dir.path()).unwrap();
+        index
+    };
+    let mut claims = ClaimStore::open_with_clock(
+        &ClaimStore::project_claims_path(dir.path()),
+        Box::new(clock.clone()),
+    )
+    .unwrap();
+    let day = 24 * HOUR;
+
+    // Review asked for changes and the worker has not submitted again.
+    let rework = claims
+        .claim(&index, &key("rework"), "agent-one", day)
+        .unwrap();
+    claims.start(&key("rework"), &rework.dispatch).unwrap();
+    claims
+        .submit_for_review(&key("rework"), &rework.dispatch)
+        .unwrap();
+    clock.0.store(NOW - 4 * HOUR, Ordering::SeqCst);
+    claims
+        .rework(
+            &key("rework"),
+            &rework.dispatch,
+            "Rina",
+            Some("Add the trailing newline check."),
+        )
+        .unwrap();
+
+    // A lease that ran out and nobody took the task back.
+    clock.0.store(NOW - 10 * HOUR, Ordering::SeqCst);
+    claims
+        .claim(&index, &key("lapse"), "agent-two", HOUR)
+        .unwrap();
+    clock.0.store(NOW - 6 * HOUR, Ordering::SeqCst);
+    claims.expire_leases().unwrap();
+
+    // A task in progress whose pull request has red checks.
+    clock.0.store(NOW - 3 * HOUR, Ordering::SeqCst);
+    let ci = claims
+        .claim(&index, &key("ci"), "agent-three", day)
+        .unwrap();
+    claims.start(&key("ci"), &ci.dispatch).unwrap();
+    let mut mirror = Mirror::open_project(dir.path(), MirrorConfig::default()).unwrap();
+    mirror.link_pr(&key("ci"), 7).unwrap();
+    mirror.pull_pr_status(&RedCi).unwrap();
+    drop(mirror);
+    let board = Board::open(dir.path()).unwrap();
+    (dir, board)
+}
+
+fn needs(home: &Value) -> Vec<(String, String)> {
+    home["needs_you"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["kind"].as_str().unwrap().to_owned(),
+                item["task"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn needs_you_has_every_source_the_work_package_names() {
+    // Questions, reviews and blocks come from the main fixture.
+    let fixture = fixture();
+    let home = board(&fixture).home_with(NOW, Summary::default()).unwrap();
+    let kinds: Vec<String> = needs(&home).into_iter().map(|(kind, _)| kind).collect();
+    for kind in ["question", "review", "blocked"] {
+        assert!(kinds.contains(&kind.to_owned()), "{kind}: {kinds:?}");
+    }
+
+    // The rest from a project of their own.
+    let (_dir, board) = every_source_fixture();
+    let home = board.home_with(NOW, Summary::default()).unwrap();
+    let found = needs(&home);
+    for (kind, name) in [
+        ("changes_requested", "rework"),
+        ("lease_expired", "lapse"),
+        ("ci_red", "ci"),
+    ] {
+        assert!(
+            found.contains(&(kind.to_owned(), key(name))),
+            "{kind} {name}: {found:?}"
+        );
+    }
+    assert!(
+        !found.iter().any(|(_, task)| *task == key("quiet")),
+        "{found:?}"
+    );
+    assert_eq!(found.len(), 3, "nothing else: {found:?}");
+
+    let item = |kind: &str| {
+        home["needs_you"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == kind)
+            .unwrap()
+    };
+    let rework = item("changes_requested");
+    assert_eq!(rework["text"], "Add the trailing newline check.");
+    assert_eq!(rework["by"], "Rina");
+    assert_eq!(rework["since_ms"], NOW - 4 * HOUR);
+    assert_eq!(item("lease_expired")["since_ms"], NOW - 6 * HOUR);
+    assert_eq!(item("ci_red")["task"], key("ci"));
+    // Oldest first: the lapsed lease, then the rework, then the red check.
+    assert_eq!(
+        found
+            .iter()
+            .map(|(kind, _)| kind.as_str())
+            .collect::<Vec<_>>(),
+        ["lease_expired", "changes_requested", "ci_red"]
+    );
+}
+
+#[test]
+fn a_task_leaves_needs_you_when_the_work_moves_on() {
+    let (dir, board) = every_source_fixture();
+    let index = {
+        let mut index = SqliteStore::open_in_memory().unwrap();
+        index.rebuild(dir.path()).unwrap();
+        index
+    };
+    let mut claims = ClaimStore::open_project(dir.path()).unwrap();
+    // The lapsed task is taken again, and the reworked one submitted again.
+    let again = claims
+        .claim(&index, &key("lapse"), "agent-two", 24 * HOUR)
+        .unwrap();
+    claims.start(&key("lapse"), &again.dispatch).unwrap();
+    let state = claims.state(&key("rework")).unwrap().unwrap();
+    claims
+        .submit_for_review(&key("rework"), state.dispatch.as_ref().unwrap())
+        .unwrap();
+    let found = needs(&board.home_with(NOW, Summary::default()).unwrap());
+    assert!(
+        !found
+            .iter()
+            .any(|(kind, _)| kind == "lease_expired" || kind == "changes_requested"),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("review".to_owned(), key("rework"))),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("ci_red".to_owned(), key("ci"))),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_home_view_says_whether_phone_notifications_are_on_and_nothing_else() {
+    let (_dir, board) = every_source_fixture();
+    let secrets = |name: &str| match name {
+        "MPW_NTFY_TOPIC" => Some(TOPIC.to_owned()),
+        "MPW_NTFY_TOKEN" => Some("tk_SECRET_ntfy_token".to_owned()),
+        "MPW_NTFY_SERVER" => Some("https://ntfy.internal.example".to_owned()),
+        "MPW_TELEGRAM_TOKEN" => Some(BOT.to_owned()),
+        "MPW_TELEGRAM_CHAT" => Some(CHAT.to_owned()),
+        _ => None,
+    };
+    let home = board
+        .home_with(NOW, Settings::summary_from_lookup(secrets))
+        .unwrap();
+    assert_eq!(
+        home["notifications"],
+        json!({"active": true, "ntfy": true, "telegram": true, "misconfigured": false})
+    );
+    let text = home.to_string();
+    for secret in ["SECRET", TOPIC, BOT, CHAT, "ntfy.internal.example", "tk_"] {
+        assert!(!text.contains(secret), "the home view leaks {secret:?}");
+    }
+
+    // Off, and half set: a Telegram token with no chat is reported, not echoed.
+    let off = board
+        .home_with(NOW, Settings::summary_from_lookup(|_| None))
+        .unwrap();
+    assert_eq!(
+        off["notifications"],
+        json!({"active": false, "ntfy": false, "telegram": false, "misconfigured": false})
+    );
+    let half = board
+        .home_with(
+            NOW,
+            Settings::summary_from_lookup(|name| {
+                (name == "MPW_TELEGRAM_TOKEN").then(|| BOT.to_owned())
+            }),
+        )
+        .unwrap();
+    assert_eq!(half["notifications"]["misconfigured"], true);
+    assert_eq!(half["notifications"]["active"], false);
+    assert!(!half.to_string().contains(BOT));
+
+    // `home` itself reads the environment of this process and answers with the same four flags.
+    let flags = board.home(NOW).unwrap()["notifications"].clone();
+    for name in ["active", "ntfy", "telegram", "misconfigured"] {
+        assert!(flags[name].is_boolean(), "{name}: {flags}");
+    }
+    assert_eq!(flags.as_object().unwrap().len(), 4);
 }
