@@ -557,6 +557,41 @@ impl ClaimStore {
         Ok(events)
     }
 
+    /// Transitions of every task after `after_seq`, oldest first, at most `limit`.
+    pub fn events_after(&self, after_seq: u64, limit: usize) -> Result<Vec<TaskEvent>> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT seq, task, transition, from_status, to_status, dispatch_id, actor, note, at_ms
+                 FROM task_events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            )
+            .map_err(db_error)?;
+        let mut rows = statement
+            .query(params![after_seq as i64, limit as i64])
+            .map_err(db_error)?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            events.push(event_from_row(row)?);
+        }
+        Ok(events)
+    }
+
+    /// The sequence number of the newest transition, or 0 when there is none.
+    pub fn last_event_seq(&self) -> Result<u64> {
+        let seq: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM task_events", [], |row| {
+                row.get(0)
+            })
+            .map_err(db_error)?;
+        Ok(seq as u64)
+    }
+
+    /// The local claim state of every task that has one.
+    pub fn states(&self) -> Result<Vec<TaskState>> {
+        Ok(load_states(&self.conn)?.into_values().collect())
+    }
+
     /// All live tasks of the index with the local claim state laid over their log status.
     /// Also returns the keys of tasks ignored for lacking a valid `status` attr.
     pub fn board_tasks(&self, index: &SqliteStore) -> Result<(Vec<TaskNode>, Vec<String>)> {

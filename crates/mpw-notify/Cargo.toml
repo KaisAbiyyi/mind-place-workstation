@@ -1,0 +1,20 @@
+[package]
+name = "mpw-notify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mpw-core = { path = "../mpw-core" }
+mpw-github = { path = "../mpw-github" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,7 @@ members = [
   "crates/mpw-daemon",
   "crates/mpw-cli",
   "crates/mpw-github",
+  "crates/mpw-notify",
   "crates/mpw-eval",
   "conformance",
 ]

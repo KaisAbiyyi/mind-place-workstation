@@ -19,6 +19,7 @@ pub mod lanes;
 pub mod ledger;
 pub mod llm;
 pub mod materialize;
+pub mod notify;
 pub mod op_log;
 pub mod planner;
 pub mod ports;
