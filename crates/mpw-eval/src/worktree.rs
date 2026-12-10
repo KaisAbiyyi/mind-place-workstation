@@ -34,6 +34,18 @@ impl Worktree {
         })
     }
 
+    /// Checks `sha` out at `work/<name>`, first clearing what an earlier attempt of the same
+    /// trial left there (a run that was interrupted never reached its cleanup). Nothing outside
+    /// that one directory is touched: `name` must be a single path component, and the
+    /// directory removed is exactly `work/<name>`.
+    pub fn add_fresh(repo: &Path, sha: &str, work: &Path, name: &str) -> Result<Self> {
+        let dir = own_dir(work, name)?;
+        if dir.exists() {
+            remove_leftover(repo, &dir)?;
+        }
+        Self::add(repo, sha, &dir)
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -69,6 +81,38 @@ impl Worktree {
             .map(|text| text.trim().to_owned())
             .unwrap_or_default()
     }
+}
+
+/// `work/<name>`, refusing a name that could point anywhere else.
+fn own_dir(work: &Path, name: &str) -> Result<PathBuf> {
+    let mut parts = Path::new(name).components();
+    let single = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !single || name.contains(['/', '\\', ':']) {
+        return Err(MpwError::InvalidInput(format!(
+            "'{name}' is not a plain directory name"
+        )));
+    }
+    Ok(work.join(name))
+}
+
+/// Removes a leftover trial checkout: unregisters it from `repo` when it is one of its
+/// worktrees, deletes the directory, and prunes stale worktree records.
+fn remove_leftover(repo: &Path, dir: &Path) -> Result<()> {
+    let target = dir.to_string_lossy().into_owned();
+    let _ = git_ok(repo, &["worktree", "remove", "--force", &target]);
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|err| {
+            MpwError::Unavailable(format!(
+                "remove leftover trial directory {}: {err}",
+                dir.display()
+            ))
+        })?;
+    }
+    let _ = git_ok(repo, &["worktree", "prune"]);
+    Ok(())
 }
 
 impl Drop for Worktree {

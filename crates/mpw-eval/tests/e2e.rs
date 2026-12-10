@@ -2,6 +2,7 @@
 //! prepared patch and the owner's test is a `git grep`, so no model and no build tool is needed
 //! and nothing here costs quota.
 
+use mpw_eval::agent_error::ApiErrorKind;
 use mpw_eval::config::{Condition, Experiment, OracleRule};
 use mpw_eval::proc::git;
 use mpw_eval::report::{self, Inputs, Scope};
@@ -445,4 +446,203 @@ fn a_test_the_agent_tampered_with_is_overwritten_before_judging() {
         "{:?}",
         results[0].change
     );
+}
+
+/// Stores `text` in the fixture repository and returns an agent command that prints it, so a
+/// test can play back what a real CLI wrote without a model.
+fn printing_agent(fixture: &Fixture, text: &str) -> Vec<String> {
+    let file = fixture.patches.join("agent-output.json");
+    std::fs::write(&file, text).unwrap();
+    let blob = git(
+        &fixture.repo,
+        &["hash-object", "-w", &file.to_string_lossy()],
+    )
+    .unwrap();
+    let repo = fixture.repo.to_string_lossy().into_owned();
+    argv(&["git", "-C", &repo, "cat-file", "-p", blob.trim()])
+}
+
+const USAGE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","num_turns":26,"result":"You've hit your 5-hour limit · resets 9:10pm (Asia/Jakarta)","usage":{"input_tokens":48,"cache_creation_input_tokens":100,"cache_read_input_tokens":2000,"output_tokens":500}}"#;
+
+#[test]
+fn a_usage_limit_is_a_setup_error_that_stops_the_run_and_keeps_its_tokens() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    experiment.agent = printing_agent(&fixture, USAGE_LIMIT);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into(), "B".into()],
+        ..Filter::default()
+    };
+    let mut log = Vec::new();
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |line| {
+        log.push(line.to_owned());
+    })
+    .unwrap();
+    // One trial ran into the limit; none of the seven others was started.
+    assert_eq!((summary.ran, summary.setup_errors), (1, 1), "{log:?}");
+    let stopped = summary.stopped.expect("the run says why it stopped");
+    assert!(stopped.contains("usage limit"), "{stopped}");
+    assert!(stopped.contains("9:10pm (Asia/Jakarta)"), "{stopped}");
+    assert_eq!(worktrees(&fixture.repo), 1);
+
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results.len(), 1);
+    let first = &results[0];
+    assert_eq!(first.status, Status::SetupError);
+    assert!(!first.passed);
+    // The oracle never ran: nothing was measured.
+    assert!(first.oracle.is_empty());
+    let error = first.api_error.as_ref().unwrap();
+    assert_eq!(error.kind, ApiErrorKind::UsageLimit);
+    assert_eq!(error.status, Some(429));
+    assert!(first
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("usage_limit_reached"));
+    // The quota the agent spent before the refusal is still on record.
+    assert_eq!(first.total_tokens, Some(48 + 100 + 2000 + 500));
+
+    // After the reset the same trial runs again, and the refused attempt stays as evidence.
+    let first_id = first.trial.clone();
+    experiment.agent = argv(&[
+        "git",
+        "apply",
+        &format!(
+            "{}/{{condition}}-{{task_id}}.patch",
+            fixture.patches.to_string_lossy()
+        ),
+    ]);
+    let ctx = context(&experiment, &fixture);
+    let retry = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((retry.ran, retry.setup_errors, retry.stopped), (8, 0, None));
+    let raw = fixture.data.join("raw");
+    assert!(raw.join(&first_id).join("agent.out").exists());
+    let kept =
+        std::fs::read_to_string(raw.join(format!("{first_id}.attempt-1/agent.out"))).unwrap();
+    assert!(kept.contains("usage_limit_reached"));
+    let results = run::read_results(&fixture.data).unwrap();
+    assert!(results
+        .iter()
+        .any(|r| r.trial == first_id && r.status.counts()));
+}
+
+#[test]
+fn a_provider_server_error_is_a_setup_error_but_the_run_goes_on() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    experiment.agent = printing_agent(
+        &fixture,
+        r#"{"type":"result","is_error":true,"api_error_status":529,"api_error_type":"overloaded_error","result":"API Error: Overloaded"}"#,
+    );
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((summary.ran, summary.setup_errors), (2, 2));
+    assert_eq!(summary.stopped, None);
+    let results = run::read_results(&fixture.data).unwrap();
+    assert!(results.iter().all(|r| r.status == Status::SetupError
+        && r.api_error.as_ref().map(|e| e.kind) == Some(ApiErrorKind::Server)));
+}
+
+#[test]
+fn an_agent_that_finishes_and_fails_is_still_failed_not_a_setup_error() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    // A clean finish whose own words mention rate limits: the oracle decides.
+    experiment.agent = printing_agent(
+        &fixture,
+        r#"{"type":"result","is_error":false,"terminal_reason":"completed","result":"Handled HTTP 429 and the usage limit.","usage":{"input_tokens":5,"output_tokens":7}}"#,
+    );
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        tasks: vec!["pr-2".into()],
+        replicates: vec![1],
+    };
+    run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results[0].status, Status::Failed);
+    assert_eq!(results[0].api_error, None);
+    assert_eq!(results[0].oracle.len(), 1);
+    assert_eq!(results[0].total_tokens, Some(12));
+}
+
+#[test]
+fn a_retry_clears_only_its_own_leftover_checkout() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let base = &set.tasks.iter().find(|t| t.id == "pr-2").unwrap().base_sha;
+    // An interrupted run left a registered worktree for pr-2 and a plain folder for pr-3.
+    let leftover = fixture.work.join("pr-2.A.r1");
+    std::fs::create_dir_all(&fixture.work).unwrap();
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            &leftover.to_string_lossy(),
+            base,
+        ],
+    )
+    .unwrap();
+    std::fs::write(leftover.join("half-done.txt"), "x").unwrap();
+    std::fs::create_dir_all(fixture.work.join("pr-3.A.r1/junk")).unwrap();
+    // Something else in the work directory that is not a trial of this run.
+    let neighbour = fixture.work.join("not-a-trial");
+    std::fs::create_dir_all(&neighbour).unwrap();
+    std::fs::write(neighbour.join("keep.txt"), "keep").unwrap();
+
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((summary.ran, summary.setup_errors), (2, 0));
+    let results = run::read_results(&fixture.data).unwrap();
+    let status = |id: &str| results.iter().find(|r| r.trial == id).unwrap().status;
+    assert_eq!(status("pr-2.A.r1"), Status::Passed);
+    // The left-behind file did not leak into the new attempt, and nothing is left registered.
+    assert!(!leftover.exists());
+    assert!(!fixture.work.join("pr-3.A.r1").exists());
+    assert_eq!(worktrees(&fixture.repo), 1);
+    assert_eq!(
+        std::fs::read_to_string(neighbour.join("keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn validation_also_survives_a_leftover_checkout() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let mut set = taskset::build(&experiment, None).unwrap();
+    std::fs::create_dir_all(fixture.work.join("validate-pr-2-before/stale")).unwrap();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    mpw_eval::trial::validate(
+        &experiment,
+        &mut set,
+        &fixture.data,
+        &fixture.work,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(set.tasks.iter().all(|t| t.validation.is_some()));
+    assert_eq!(worktrees(&fixture.repo), 1);
 }

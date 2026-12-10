@@ -54,6 +54,9 @@ pub struct Coverage {
     pub failed: usize,
     pub timed_out: usize,
     pub setup_errors: usize,
+    /// Tokens the agent spent in trials that did not count (a provider refusal mid-task still
+    /// costs quota). Kept apart so the statistics stay clean and the spend stays visible.
+    pub setup_error_tokens: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -249,6 +252,11 @@ pub fn build(inputs: &Inputs) -> Report {
                     .iter()
                     .filter(|r| &r.condition == *name && r.status == Status::SetupError)
                     .count(),
+                setup_error_tokens: results
+                    .iter()
+                    .filter(|r| &r.condition == *name && r.status == Status::SetupError)
+                    .filter_map(|r| r.total_tokens)
+                    .sum(),
             }
         })
         .collect();
@@ -490,6 +498,19 @@ pub fn render(report: &Report) -> String {
     for row in &report.coverage {
         let _ = writeln!(w, "\n- **{}**: {}", row.condition, row.description);
     }
+    let lost: Vec<String> = report
+        .coverage
+        .iter()
+        .filter(|row| row.setup_error_tokens > 0)
+        .map(|row| format!("{} {}", row.condition, row.setup_error_tokens))
+        .collect();
+    if !lost.is_empty() {
+        let _ = writeln!(
+            w,
+            "\nTokens spent in setup errors (not in the statistics): {}.",
+            lost.join(", ")
+        );
+    }
 
     let _ = writeln!(w, "\n## Per condition\n");
     let _ = writeln!(
@@ -707,6 +728,7 @@ mod tests {
             oracle: vec![],
             change: String::new(),
             note: None,
+            api_error: None,
             finished_at: 0,
         }
     }
@@ -816,12 +838,16 @@ mod tests {
     fn setup_errors_are_counted_but_never_enter_the_statistics() {
         let (experiment, set, mut results) = fixture();
         let task = &set.tasks[0];
-        let mut broken = result(task, "A", 1, false, 1);
+        let mut broken = result(task, "A", 1, false, 777);
         broken.status = Status::SetupError;
         results.push(broken);
         let report = report_of(&experiment, &set, &results);
         let coverage = report.coverage.iter().find(|c| c.condition == "A").unwrap();
         assert_eq!((coverage.trials, coverage.setup_errors), (24, 1));
+        // The tokens are not in the statistics, but the spend is still reported.
+        assert_eq!(coverage.setup_error_tokens, 777);
+        assert!(render(&report)
+            .contains("Tokens spent in setup errors (not in the statistics): A 777."));
     }
 
     #[test]

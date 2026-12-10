@@ -84,6 +84,12 @@ Urutan: ulangan demi ulangan, train sebelum held-out, task paling lama dulu, den
 
 `results.jsonl` (satu baris per trial, ditambah saat selesai sehingga run bisa berhenti dan lanjut), `raw/<task>.<kondisi>.r<n>/` (prompt, output agent, log oracle), `taskset.json`, `meta.json`. Hasil `setup_error` (kegagalan harness, bukan agent) tidak masuk statistik dan dicoba ulang pada run berikutnya.
 
+- **Penolakan provider = `setup_error`.** Bila output agent memuat error API terstruktur (Claude Code: `is_error: true` dengan `api_error_status` / `api_error` / `terminal_reason: "api_error"`; Codex: event `error` / `turn.failed` yang menyebut usage limit, rate limit, 5xx, atau autentikasi), trial dicatat `setup_error` dengan `api_error` (jenis, status HTTP, detail, waktu reset) dan catatan yang jelas; oracle tidak dijalankan. Hanya field terstruktur yang dibaca, bukan prosa agent. Token yang sudah terpakai tetap dicatat dan laporan menampilkannya terpisah. Gagal biasa tetap `failed`, timeout tetap `agent_timeout`.
+- **Usage limit atau kredensial ditolak menghentikan run.** Run berhenti setelah trial itu, melaporkan waktu reset bila ada, dan trial tersebut diulang saat perintah yang sama dijalankan lagi.
+- **Retry tidak mentok di sisa percobaan sendiri.** Sebelum trial (atau `validate`) membuat worktree, folder `<work>/<trial>` sisa run yang terputus dilepas dari `git worktree` dan dihapus; hanya folder dengan nama persis trial itu di dalam work directory harness. Raw data percobaan sebelumnya dipindah ke `raw/<trial>.attempt-<n>/`, tidak ditimpa.
+
+Temuan pilot pertama dan proposal metodologi (DRAFT): [eval-pilot-1-findings.md](eval-pilot-1-findings.md).
+
 ### Statistik
 
 Berpasangan per task terhadap baseline, dengan data yang sama selalu menghasilkan laporan yang sama (seed bootstrap tetap):

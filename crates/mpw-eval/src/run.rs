@@ -260,6 +260,9 @@ pub struct Summary {
     pub skipped_done: usize,
     pub blocked: usize,
     pub setup_errors: usize,
+    /// Why the run stopped before the plan was done (a usage limit, refused credentials), with
+    /// the reset time when the provider gave one.
+    pub stopped: Option<String>,
 }
 
 /// Runs the planned trials that are neither done nor blocked, up to `max_trials`.
@@ -319,6 +322,24 @@ pub fn execute(
                 item.key.id(),
                 result.note.as_deref().unwrap_or("unknown error")
             ));
+            // Every later trial would meet the same wall and spend nothing useful: stop, say
+            // when to come back, and leave the rest for the next run.
+            if let Some(error) = result.api_error.as_ref().filter(|e| e.kind.stops_run()) {
+                let when = error
+                    .resets
+                    .as_deref()
+                    .map_or_else(String::new, |at| format!("; resets {at}"));
+                let reason = format!(
+                    "stopped after {}: {}{when}. Run the same command again after the reset to \
+                     continue; {} is retried.",
+                    item.key.id(),
+                    error.kind.label(),
+                    item.key.id()
+                );
+                progress(&reason);
+                summary.stopped = Some(reason);
+                break;
+            }
             continue;
         }
         if task.split == Split::Train && !condition.learn.is_empty() {

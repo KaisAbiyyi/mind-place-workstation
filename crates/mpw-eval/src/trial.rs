@@ -1,6 +1,7 @@
 //! One trial: one task, one condition, one replicate. Also the oracle check that proves a task
 //! is usable at all.
 
+use crate::agent_error::{self, ApiError};
 use crate::config::{Condition, Experiment};
 use crate::proc::{self, expand, git, placeholders, Env, Exit, Job, Vars};
 use crate::taskset::{Split, Task, TaskSet, Validation};
@@ -35,7 +36,9 @@ pub enum Status {
     Failed,
     /// The agent hit the time limit; the tests still ran on whatever it left.
     AgentTimeout,
-    /// The harness could not run the trial. It says nothing about the agent and is retried.
+    /// The harness could not run the trial, or the model provider refused the agent (usage
+    /// limit, rate limit, server error, credentials). It says nothing about the agent and is
+    /// retried.
     SetupError,
 }
 
@@ -84,6 +87,10 @@ pub struct TrialResult {
     pub oracle: Vec<OracleRun>,
     pub change: String,
     pub note: Option<String>,
+    /// Set when the provider refused the agent; the trial is then a `SetupError`. Tokens spent
+    /// before the refusal stay in `usage` and `total_tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error: Option<ApiError>,
     pub finished_at: i64,
 }
 
@@ -192,10 +199,6 @@ impl Context<'_> {
 
     pub fn raw_dir(&self, key: &TrialKey) -> PathBuf {
         self.data.join("raw").join(key.id())
-    }
-
-    fn work_dir(&self, key: &TrialKey) -> PathBuf {
-        self.work.join(key.id())
     }
 }
 
@@ -337,6 +340,29 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .map_err(|err| MpwError::Unavailable(format!("write {}: {err}", path.display())))
 }
 
+/// A retried trial writes its raw data to the same place as the attempt before it. That earlier
+/// attempt (an API error, an interrupted run) is evidence, so it is moved aside to
+/// `raw/<trial>.attempt-<n>` instead of being overwritten.
+fn keep_earlier_attempt(raw: &Path) -> Result<()> {
+    if !raw.exists() {
+        return Ok(());
+    }
+    let name = raw
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let aside = (1..)
+        .map(|n| raw.with_file_name(format!("{name}.attempt-{n}")))
+        .find(|path| !path.exists())
+        .ok_or_else(|| MpwError::ContractViolation("no free attempt name".into()))?;
+    std::fs::rename(raw, &aside).map_err(|err| {
+        MpwError::Unavailable(format!(
+            "move earlier attempt {} aside: {err}",
+            raw.display()
+        ))
+    })
+}
+
 pub fn prompt_for(task: &Task) -> String {
     format!("{INSTRUCTION}\n{}\n", task.statement.trim())
 }
@@ -377,6 +403,7 @@ pub fn run_trial(
         oracle: Vec::new(),
         change: String::new(),
         note: None,
+        api_error: None,
         finished_at: 0,
     };
     if let Err(err) = trial_body(context, task, name, condition, &key, &prompt, &mut result) {
@@ -399,7 +426,8 @@ fn trial_body(
 ) -> Result<()> {
     let experiment = context.experiment;
     let raw = context.raw_dir(key);
-    let worktree = Worktree::add(&experiment.repo, &task.base_sha, &context.work_dir(key))?;
+    keep_earlier_attempt(&raw)?;
+    let worktree = Worktree::add_fresh(&experiment.repo, &task.base_sha, context.work, &key.id())?;
     let env = environment(experiment);
 
     let prompt_file = raw.join("prompt.md");
@@ -451,6 +479,17 @@ fn trial_body(
     result.usage = Some(usage);
     result.change = worktree.change_summary();
 
+    // The provider refused the agent: nothing was measured, so the oracle is not run and the
+    // trial is retried later. A timeout is the agent's own and is judged as usual.
+    let printed = std::fs::read_to_string(&outcome.stdout).unwrap_or_default();
+    if let Some(error) = agent_error::detect(&printed) {
+        result.status = Status::SetupError;
+        result.passed = false;
+        result.note = Some(error.describe());
+        result.api_error = Some(error);
+        return Ok(());
+    }
+
     let present: Vec<String> = task.test_files.clone();
     worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
     let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
@@ -478,8 +517,8 @@ pub fn validate(
 ) -> Result<()> {
     for task in &mut set.tasks {
         let check = |sha: &str, label: &str| -> Result<bool> {
-            let dir = work.join(format!("validate-{}-{label}", task.id));
-            let tree = Worktree::add(&experiment.repo, sha, &dir)?;
+            let name = format!("validate-{}-{label}", task.id);
+            let tree = Worktree::add_fresh(&experiment.repo, sha, work, &name)?;
             tree.apply_tests(&task.merge_sha, &task.test_files, &task.removed_tests)?;
             let runs = run_oracle(
                 experiment,

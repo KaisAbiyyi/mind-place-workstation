@@ -276,6 +276,9 @@ fn execute(args: &mut Args, dir: &Path) -> Result<String> {
         "ran {} trials ({} passed), {} already done, {} blocked, {} could not run",
         summary.ran, summary.passed, summary.skipped_done, summary.blocked, summary.setup_errors
     ));
+    if let Some(reason) = &summary.stopped {
+        text.push(reason.clone());
+    }
     output(
         json,
         text,
@@ -285,6 +288,7 @@ fn execute(args: &mut Args, dir: &Path) -> Result<String> {
             "skipped_done": summary.skipped_done,
             "blocked": summary.blocked,
             "setup_errors": summary.setup_errors,
+            "stopped": summary.stopped,
         }),
     )
 }

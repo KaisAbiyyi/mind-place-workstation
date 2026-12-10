@@ -4,6 +4,7 @@
 //! Nothing here starts an agent unless asked to: `build`, `validate`, `plan` and `report` are
 //! free and local, and `run` is the only step that spends model quota.
 
+pub mod agent_error;
 pub mod config;
 pub mod proc;
 pub mod report;
