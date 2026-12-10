@@ -314,6 +314,17 @@ pub fn run_oracle(
     Ok(runs)
 }
 
+/// The first oracle run whose log shows the linker could not open its output file, which
+/// happens when another process still has it open.
+fn locked_output(raw: &Path, label: &str, count: usize) -> Option<usize> {
+    (0..count).find(|index| {
+        ["err", "out"].iter().any(|ext| {
+            std::fs::read_to_string(raw.join(format!("{label}-{index}.{ext}")))
+                .is_ok_and(|text| text.contains("LNK1104"))
+        })
+    })
+}
+
 fn all_passed(runs: &[OracleRun]) -> bool {
     !runs.is_empty() && runs.iter().all(OracleRun::passed)
 }
@@ -511,7 +522,13 @@ fn trial_body(
         .map_err(|err| MpwError::Unavailable(format!("read agent output: {err}")))?;
     result.total_tokens = total_tokens(&usage);
     result.usage = Some(usage);
+    // Whatever the agent left running from its checkout (a test binary, a daemon) would lock
+    // files the oracle rebuilds. It is stopped and noted.
+    let stopped = crate::stray::stop_under(worktree.dir());
     result.change = worktree.change_summary();
+    if let Ok(patch) = worktree.change_patch() {
+        write(&raw.join("change.patch"), &patch)?;
+    }
 
     // The provider refused the agent: nothing was measured, so the oracle is not run and the
     // trial is retried later. A timeout is the agent's own and is judged as usual.
@@ -528,6 +545,26 @@ fn trial_body(
     worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
     let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
     let passed = all_passed(&runs);
+    if !stopped.is_empty() {
+        let ids: Vec<String> = stopped.iter().map(u32::to_string).collect();
+        result.note = Some(format!(
+            "stopped {} process(es) the agent left running in its checkout: {}",
+            stopped.len(),
+            ids.join(", ")
+        ));
+    }
+    // A build output the oracle could not overwrite is the machine's fault, not the agent's.
+    if !passed {
+        if let Some(index) = locked_output(&raw, "oracle", runs.len()) {
+            result.oracle = runs;
+            result.status = Status::SetupError;
+            result.note = Some(format!(
+                "oracle {index} could not write its build output (LNK1104: file in use); \
+                 the agent's change is kept in change.patch"
+            ));
+            return Ok(());
+        }
+    }
     result.oracle = runs;
     result.passed = passed;
     result.status = if passed {

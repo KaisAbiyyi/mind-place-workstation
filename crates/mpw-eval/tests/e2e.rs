@@ -303,6 +303,9 @@ fn builds_validates_runs_resumes_and_reports() {
     assert!(hash("pr-2", "A").change.contains("1 file changed"));
     assert!(fixture.data.join("raw/pr-2.A.r1/prompt.md").exists());
     assert!(fixture.data.join("raw/pr-2.A.r1/agent.out").exists());
+    // The whole change is kept, so a result can be checked again later.
+    let patch = std::fs::read_to_string(fixture.data.join("raw/pr-2.A.r1/change.patch")).unwrap();
+    assert!(patch.starts_with("diff --git"), "{patch}");
 
     // Only train trials teach; held-out trials never do.
     for task in &set.tasks {
@@ -710,4 +713,33 @@ fn a_frozen_contract_goes_into_the_prompt_and_a_task_without_one_does_not_run() 
         pr3.blocked.as_deref(),
         Some("no frozen interface contract for this task")
     );
+}
+
+#[test]
+fn an_oracle_that_cannot_write_its_build_output_is_a_setup_error() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    // Stands in for the Windows linker failing on a file another process holds open: the
+    // command exits non-zero and its message names LNK1104.
+    experiment.oracles = vec![OracleRule {
+        prefix: "tests/".into(),
+        argv: argv(&["git", "show", "LNK1104"]),
+    }];
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        tasks: vec!["pr-2".into()],
+        replicates: vec![1],
+    };
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!(summary.setup_errors, 1);
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results[0].status, Status::SetupError);
+    assert!(!results[0].passed);
+    assert_eq!(results[0].oracle.len(), 1);
+    let note = results[0].note.as_deref().unwrap();
+    assert!(note.contains("LNK1104"), "{note}");
+    assert!(fixture.data.join("raw/pr-2.A.r1/change.patch").exists());
 }

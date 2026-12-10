@@ -81,6 +81,13 @@ impl Worktree {
             .map(|text| text.trim().to_owned())
             .unwrap_or_default()
     }
+
+    /// The agent's whole change against the base commit, new files included, as a patch that
+    /// `git apply` takes. Ignored files (build output) are not in it.
+    pub fn change_patch(&self) -> Result<String> {
+        git(&self.dir, &["add", "--all", "--intent-to-add"])?;
+        git(&self.dir, &["diff", "--binary", "HEAD"])
+    }
 }
 
 /// `work/<name>`, refusing a name that could point anywhere else.
@@ -101,6 +108,7 @@ fn own_dir(work: &Path, name: &str) -> Result<PathBuf> {
 /// Removes a leftover trial checkout: unregisters it from `repo` when it is one of its
 /// worktrees, deletes the directory, and prunes stale worktree records.
 fn remove_leftover(repo: &Path, dir: &Path) -> Result<()> {
+    crate::stray::stop_under(dir);
     let target = dir.to_string_lossy().into_owned();
     let _ = git_ok(repo, &["worktree", "remove", "--force", &target]);
     if dir.exists() {
@@ -117,6 +125,7 @@ fn remove_leftover(repo: &Path, dir: &Path) -> Result<()> {
 
 impl Drop for Worktree {
     fn drop(&mut self) {
+        crate::stray::stop_under(&self.dir);
         let target = self.dir.to_string_lossy().into_owned();
         if !git_ok(&self.repo, &["worktree", "remove", "--force", &target]) {
             let _ = std::fs::remove_dir_all(&self.dir);

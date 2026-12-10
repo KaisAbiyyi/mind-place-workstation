@@ -11,6 +11,7 @@ pub mod proc;
 pub mod report;
 pub mod run;
 pub mod stats;
+pub mod stray;
 pub mod taskset;
 pub mod trial;
 pub mod worktree;
