@@ -3,6 +3,7 @@
 
 use crate::agent_error::{self, ApiError};
 use crate::config::{Condition, Experiment};
+use crate::contracts::Contracts;
 use crate::proc::{self, expand, git, placeholders, Env, Exit, Job, Vars};
 use crate::taskset::{Split, Task, TaskSet, Validation};
 use crate::worktree::Worktree;
@@ -76,6 +77,10 @@ pub struct TrialResult {
     pub model: String,
     pub effort: String,
     pub prompt_sha256: String,
+    /// Hash of the frozen interface contract that went into the prompt, when the experiment
+    /// uses contracts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_sha256: Option<String>,
     /// Hash of the files the condition added to or changed in the worktree before the agent
     /// started.
     pub context_sha256: String,
@@ -174,6 +179,9 @@ pub struct Context<'a> {
     pub work: &'a Path,
     /// Path of the `mpw` binary, for `{mpw}`.
     pub mpw: String,
+    /// Frozen interface contracts, when the experiment uses them: each task's contract is
+    /// appended to its prompt, and a task without one does not run.
+    pub contracts: Option<&'a Contracts>,
 }
 
 impl Context<'_> {
@@ -212,6 +220,12 @@ pub fn blocked_reason(
 ) -> Option<String> {
     if let Some(requires) = &condition.requires {
         return Some(format!("waiting for {requires}"));
+    }
+    if context
+        .contracts
+        .is_some_and(|contracts| contracts.get(&task.id).is_none())
+    {
+        return Some("no frozen interface contract for this task".into());
     }
     let mut vars = context.base_vars(task, name);
     for key in ["worktree", "task_file", "prompt_file", "result_dir"] {
@@ -363,8 +377,21 @@ fn keep_earlier_attempt(raw: &Path) -> Result<()> {
     })
 }
 
-pub fn prompt_for(task: &Task) -> String {
-    format!("{INSTRUCTION}\n{}\n", task.statement.trim())
+/// Heading of the contract section. The contract names what the owner's tests call; it says
+/// nothing about how to build it.
+const CONTRACT_HEADING: &str = "\
+# Interface contract
+
+The hidden tests use these names exactly. Make them exist with these names; everything else is
+up to you.
+";
+
+pub fn prompt_for(task: &Task, contract: Option<&str>) -> String {
+    let mut prompt = format!("{INSTRUCTION}\n{}\n", task.statement.trim());
+    if let Some(contract) = contract {
+        prompt.push_str(&format!("\n{CONTRACT_HEADING}\n{}\n", contract.trim()));
+    }
+    prompt
 }
 
 /// Runs one trial end to end. Failures of the harness itself become a `SetupError` result
@@ -381,7 +408,10 @@ pub fn run_trial(
         condition: name.to_owned(),
         replicate,
     };
-    let prompt = prompt_for(task);
+    let contract = context
+        .contracts
+        .and_then(|contracts| contracts.get(&task.id));
+    let prompt = prompt_for(task, contract);
     let mut result = TrialResult {
         schema: RESULT_SCHEMA,
         trial: key.id(),
@@ -395,6 +425,10 @@ pub fn run_trial(
         model: context.experiment.model.clone(),
         effort: context.experiment.effort.clone(),
         prompt_sha256: sha_hex(prompt.as_bytes()),
+        contract_sha256: context
+            .contracts
+            .and_then(|contracts| contracts.sha256(&task.id))
+            .map(str::to_owned),
         context_sha256: String::new(),
         agent_exit: None,
         duration_ms: 0,

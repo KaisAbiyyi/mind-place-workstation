@@ -7,6 +7,7 @@ use crate::args::{usage, Args};
 use crate::render::{line, output};
 use mpw_core::{MpwError, Result};
 use mpw_eval::config::{self, Experiment};
+use mpw_eval::contracts::{self, Contracts};
 use mpw_eval::report::{self, Inputs};
 use mpw_eval::run::{self, Filter};
 use mpw_eval::taskset::{self, Split, TaskSet};
@@ -28,6 +29,9 @@ USAGE: mpw eval <COMMAND> --dir <data directory> [--json]
   run --execute <experiment name> [--max-trials <n>] [--condition ..] [--task ..]
       [--replicate ..] [--work <dir>]   START THE AGENT and spend quota; resumable
   report [--baseline A]                 rebuild report.md and summary.json from the raw data
+  freeze                                freeze the interface contracts in contracts/<task>.md
+                                        (one per task, written by the owner); afterwards a
+                                        changed, added or missing contract stops the run
 
 Everything except `run` is local and free. Conditions whose experiment entry names a
 `requires` work package are listed as blocked and never run.";
@@ -51,6 +55,7 @@ pub fn run(items: &[String]) -> Result<String> {
         "plan" => plan(&mut args, &dir),
         "run" => execute(&mut args, &dir),
         "report" => make_report(&mut args, &dir),
+        "freeze" => freeze(&mut args, &dir),
         other => Err(usage(format!(
             "unknown eval command '{other}'; run `mpw eval --help`"
         ))),
@@ -97,12 +102,18 @@ fn mpw_binary() -> String {
         .unwrap_or_else(|_| "mpw".to_owned())
 }
 
-fn context<'a>(experiment: &'a Experiment, data: &'a Path, work: &'a Path) -> Context<'a> {
+fn context<'a>(
+    experiment: &'a Experiment,
+    data: &'a Path,
+    work: &'a Path,
+    contracts: Option<&'a Contracts>,
+) -> Context<'a> {
     Context {
         experiment,
         data,
         work,
         mpw: mpw_binary(),
+        contracts,
     }
 }
 
@@ -198,7 +209,8 @@ fn plan(args: &mut Args, dir: &Path) -> Result<String> {
     let work = work_dir(args, &experiment);
     let json = args.json;
     args.positionals([])?;
-    let ctx = context(&experiment, dir, &work);
+    let contracts = contracts::load(dir)?;
+    let ctx = context(&experiment, dir, &work, contracts.as_ref());
     let done = run::finished(&run::read_results(dir)?);
     let planned = run::plan(&ctx, &set, &done, &filter);
     let mut rows: BTreeMap<String, [usize; 3]> = BTreeMap::new();
@@ -224,6 +236,16 @@ fn plan(args: &mut Args, dir: &Path) -> Result<String> {
         experiment.model,
         experiment.effort
     )];
+    text.push(contracts.as_ref().map_or_else(
+        || "interface contracts: none (prompts carry the PR text only)".to_owned(),
+        |frozen| {
+            format!(
+                "interface contracts: {} frozen (hash {})",
+                frozen.texts.len(),
+                frozen.hash()
+            )
+        },
+    ));
     for (condition, [done, todo, blocked]) in &rows {
         let note = reasons
             .get(condition)
@@ -257,8 +279,9 @@ fn execute(args: &mut Args, dir: &Path) -> Result<String> {
             experiment.name
         )));
     }
-    let meta = run::lock(&experiment, &set, dir)?;
-    let ctx = context(&experiment, dir, &work);
+    let contracts = contracts::load(dir)?;
+    let meta = run::lock(&experiment, &set, dir, contracts.as_ref())?;
+    let ctx = context(&experiment, dir, &work, contracts.as_ref());
     let mut text = vec![format!(
         "locked: model {}, effort {}, {}",
         meta.model,
@@ -293,6 +316,25 @@ fn execute(args: &mut Args, dir: &Path) -> Result<String> {
     )
 }
 
+fn freeze(args: &mut Args, dir: &Path) -> Result<String> {
+    let json = args.json;
+    args.positionals([])?;
+    let set = TaskSet::load(dir)?;
+    let lock = contracts::freeze(dir, &set)?;
+    let hash = lock.hash();
+    let mut text = vec![format!(
+        "froze {} interface contracts in {} (hash {hash})",
+        lock.files.len(),
+        dir.join(contracts::LOCK).display()
+    )];
+    text.extend(
+        lock.files
+            .iter()
+            .map(|(task, sha)| format!("  {task}: {sha}")),
+    );
+    output(json, text, json!({ "hash": hash, "files": lock.files }))
+}
+
 fn make_report(args: &mut Args, dir: &Path) -> Result<String> {
     let (experiment, set) = load(dir)?;
     let work = work_dir(args, &experiment);
@@ -307,7 +349,8 @@ fn make_report(args: &mut Args, dir: &Path) -> Result<String> {
     }
     let results = run::read_results(dir)?;
     let bytes = std::fs::read(dir.join(run::RESULTS)).unwrap_or_default();
-    let ctx = context(&experiment, dir, &work);
+    let contracts = contracts::load(dir)?;
+    let ctx = context(&experiment, dir, &work, contracts.as_ref());
     let (blocked, planned) = run::gaps(&ctx, &set);
     let meta = run::Meta::load(dir)?;
     let report = report::build(&Inputs {

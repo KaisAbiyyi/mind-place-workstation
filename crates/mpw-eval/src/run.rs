@@ -4,6 +4,7 @@
 //! any point and continue later without repeating or losing a trial.
 
 use crate::config::Experiment;
+use crate::contracts::Contracts;
 use crate::proc::{self, Job};
 use crate::taskset::{Split, Task, TaskSet};
 use crate::trial::{
@@ -36,6 +37,9 @@ pub struct Meta {
     pub effort: String,
     pub repo_head: String,
     pub cli_versions: Vec<CliVersion>,
+    /// Combined hash of the frozen interface contracts, when the experiment uses them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contracts_sha256: Option<String>,
     pub started_at: i64,
 }
 
@@ -99,7 +103,12 @@ fn scratch_dir() -> Result<std::path::PathBuf> {
 }
 
 /// Confirms a run continues under the setting it started with, and records it on the first run.
-pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> {
+pub fn lock(
+    experiment: &Experiment,
+    set: &TaskSet,
+    dir: &Path,
+    contracts: Option<&Contracts>,
+) -> Result<Meta> {
     let versions = record_versions(experiment)?;
     let wanted = Meta {
         schema: 1,
@@ -109,6 +118,7 @@ pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> 
         effort: experiment.effort.clone(),
         repo_head: set.repo_head.clone(),
         cli_versions: versions,
+        contracts_sha256: contracts.map(Contracts::hash),
         started_at: now_secs(),
     };
     let Some(recorded) = Meta::load(dir)? else {
@@ -121,6 +131,13 @@ pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> 
              start a new data directory instead of changing it midway",
             recorded.model, recorded.effort
         )));
+    }
+    if recorded.contracts_sha256 != wanted.contracts_sha256 {
+        return Err(MpwError::InvalidInput(
+            "the interface contracts differ from the ones this run started with; start a new \
+             data directory instead of changing them midway"
+                .into(),
+        ));
     }
     if recorded.cli_versions != wanted.cli_versions {
         return Err(MpwError::InvalidInput(format!(
@@ -408,6 +425,7 @@ mod tests {
             data: dir,
             work: dir,
             mpw: "mpw".into(),
+            contracts: None,
         }
     }
 

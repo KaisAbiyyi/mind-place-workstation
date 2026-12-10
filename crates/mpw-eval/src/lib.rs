@@ -6,6 +6,7 @@
 
 pub mod agent_error;
 pub mod config;
+pub mod contracts;
 pub mod proc;
 pub mod report;
 pub mod run;

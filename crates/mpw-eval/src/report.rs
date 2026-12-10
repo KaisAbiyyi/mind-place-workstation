@@ -714,6 +714,7 @@ mod tests {
             model: "m".into(),
             effort: "e".into(),
             prompt_sha256: String::new(),
+            contract_sha256: None,
             context_sha256: String::new(),
             agent_exit: Some(0),
             duration_ms: 1000 * tokens / 100,

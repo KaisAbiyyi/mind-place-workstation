@@ -159,6 +159,7 @@ fn context<'a>(experiment: &'a Experiment, fixture: &'a Fixture) -> Context<'a> 
         data: &fixture.data,
         work: &fixture.work,
         mpw: "mpw".into(),
+        contracts: None,
     }
 }
 
@@ -246,7 +247,7 @@ fn builds_validates_runs_resumes_and_reports() {
 
     // Run.
     let ctx = context(&experiment, &fixture);
-    let meta = run::lock(&experiment, &set, &fixture.data).unwrap();
+    let meta = run::lock(&experiment, &set, &fixture.data, None).unwrap();
     assert_eq!(meta.model, "model-x");
     assert!(meta.cli_versions[0].output.starts_with("git version"));
     let mut log = Vec::new();
@@ -319,7 +320,7 @@ fn builds_validates_runs_resumes_and_reports() {
     // The locked setting cannot change midway.
     let mut other = experiment.clone();
     other.effort = "low".into();
-    let err = run::lock(&other, &set, &fixture.data).unwrap_err();
+    let err = run::lock(&other, &set, &fixture.data, None).unwrap_err();
     assert!(
         err.to_string()
             .contains("model 'model-x' and effort 'high'"),
@@ -645,4 +646,68 @@ fn validation_also_survives_a_leftover_checkout() {
     .unwrap();
     assert!(set.tasks.iter().all(|t| t.validation.is_some()));
     assert_eq!(worktrees(&fixture.repo), 1);
+}
+
+#[test]
+fn a_frozen_contract_goes_into_the_prompt_and_a_task_without_one_does_not_run() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let set = taskset::build(&experiment, None).unwrap();
+    std::fs::create_dir_all(fixture.data.join("contracts")).unwrap();
+    std::fs::write(
+        fixture.data.join("contracts/pr-2.md"),
+        "- file `src/a.rs`\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.data.join("contracts/pr-3.md"),
+        "- file `src/b.rs`\n",
+    )
+    .unwrap();
+    mpw_eval::contracts::freeze(&fixture.data, &set).unwrap();
+    let mut frozen = mpw_eval::contracts::load(&fixture.data).unwrap().unwrap();
+
+    let mut ctx = context(&experiment, &fixture);
+    ctx.contracts = Some(&frozen);
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let meta = run::lock(&experiment, &set, &fixture.data, Some(&frozen)).unwrap();
+    assert_eq!(meta.contracts_sha256, Some(frozen.hash()));
+    run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    let prompt = std::fs::read_to_string(fixture.data.join("raw/pr-2.A.r1/prompt.md")).unwrap();
+    assert!(prompt.contains("# Interface contract"), "{prompt}");
+    assert!(prompt.contains("- file `src/a.rs`"), "{prompt}");
+    let results = run::read_results(&fixture.data).unwrap();
+    let first = results.iter().find(|r| r.task == "pr-2").unwrap();
+    assert_eq!(first.contract_sha256.as_deref(), frozen.sha256("pr-2"));
+    // The prompt hash covers the contract: different from a run without one.
+    assert_ne!(
+        first.prompt_sha256,
+        format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(
+                mpw_eval::trial::prompt_for(
+                    set.tasks.iter().find(|t| t.id == "pr-2").unwrap(),
+                    None
+                )
+                .as_bytes()
+            )
+        )
+    );
+    // A run that started under these contracts refuses to continue without them.
+    assert!(run::lock(&experiment, &set, &fixture.data, None).is_err());
+
+    // A task whose contract is absent is blocked, not run with a bare prompt.
+    frozen.texts.remove("pr-3");
+    let mut ctx = context(&experiment, &fixture);
+    ctx.contracts = Some(&frozen);
+    let planned = run::plan(&ctx, &set, &std::collections::BTreeSet::new(), &filter);
+    let pr3 = planned.iter().find(|p| p.key.task == "pr-3").unwrap();
+    assert_eq!(
+        pr3.blocked.as_deref(),
+        Some("no frozen interface contract for this task")
+    );
 }

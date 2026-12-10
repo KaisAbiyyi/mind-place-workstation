@@ -105,3 +105,60 @@ fn init_build_plan_and_report_without_an_agent() {
     assert!(dir.join("summary.json").exists());
     assert!(cli(&["eval", "report", "--dir", dir_arg, "--baseline", "Z"]).is_err());
 }
+
+#[test]
+fn interface_contracts_must_be_frozen_and_survive_a_rebuild() {
+    let repo = repo();
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("pilot");
+    let (dir_arg, repo_arg) = (dir.to_str().unwrap(), repo.path().to_str().unwrap());
+    cli(&[
+        "eval", "init", "--dir", dir_arg, "--repo", repo_arg, "--name", "pilot",
+    ])
+    .unwrap();
+    let path = dir.join("experiment.json");
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    value["model"] = "model-x".into();
+    value["effort"] = "high".into();
+    value["oracles"] = serde_json::json!([
+        { "prefix": "tests/", "argv": ["git", "grep", "-q", "-F", "-f", "{file}", "--", "src"] }
+    ]);
+    std::fs::write(&path, value.to_string()).unwrap();
+    cli(&["eval", "build", "--dir", dir_arg]).unwrap();
+
+    let plan = cli(&["eval", "plan", "--dir", dir_arg]).unwrap();
+    assert!(plan.contains("interface contracts: none"), "{plan}");
+
+    // A draft contract stops planning and running until the owner freezes it.
+    let contract = dir.join("contracts").join("pr-2.md");
+    std::fs::create_dir_all(contract.parent().unwrap()).unwrap();
+    std::fs::write(&contract, "- file `src/a.rs`\n").unwrap();
+    let err = cli(&["eval", "plan", "--dir", dir_arg]).unwrap_err();
+    assert!(err.to_string().contains("not frozen"), "{err}");
+    let err = cli(&["eval", "run", "--dir", dir_arg, "--execute", "pilot"]).unwrap_err();
+    assert!(err.to_string().contains("not frozen"), "{err}");
+    assert!(!dir.join("results.jsonl").exists());
+    assert!(!dir.join("meta.json").exists());
+
+    let frozen = cli(&["eval", "freeze", "--dir", dir_arg]).unwrap();
+    assert!(frozen.contains("froze 1 interface contracts"), "{frozen}");
+    assert!(cli(&["eval", "freeze", "--dir", dir_arg]).is_err());
+    let plan = cli(&["eval", "plan", "--dir", dir_arg]).unwrap();
+    assert!(plan.contains("interface contracts: 1 frozen"), "{plan}");
+
+    // Rebuilding the task set leaves the contracts alone.
+    cli(&["eval", "build", "--dir", dir_arg]).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&contract).unwrap(),
+        "- file `src/a.rs`\n"
+    );
+    cli(&["eval", "plan", "--dir", dir_arg]).unwrap();
+
+    // Editing a frozen contract is caught.
+    std::fs::write(&contract, "- file `src/b.rs`\n").unwrap();
+    let err = cli(&["eval", "plan", "--dir", dir_arg]).unwrap_err();
+    assert!(
+        err.to_string().contains("changed after it was frozen"),
+        "{err}"
+    );
+}
