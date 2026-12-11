@@ -4,10 +4,12 @@
 //! any point and continue later without repeating or losing a trial.
 
 use crate::config::Experiment;
+use crate::contracts::Contracts;
 use crate::proc::{self, Job};
 use crate::taskset::{Split, Task, TaskSet};
 use crate::trial::{
-    blocked_reason, environment, now_secs, run_hooks, run_trial, Context, TrialKey, TrialResult,
+    self, blocked_reason, environment, now_secs, run_hooks, run_trial, Context, TrialKey,
+    TrialResult,
 };
 use mpw_core::{MpwError, Result};
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,9 @@ pub struct Meta {
     pub effort: String,
     pub repo_head: String,
     pub cli_versions: Vec<CliVersion>,
+    /// Combined hash of the frozen interface contracts, when the experiment uses them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contracts_sha256: Option<String>,
     pub started_at: i64,
 }
 
@@ -99,7 +104,12 @@ fn scratch_dir() -> Result<std::path::PathBuf> {
 }
 
 /// Confirms a run continues under the setting it started with, and records it on the first run.
-pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> {
+pub fn lock(
+    experiment: &Experiment,
+    set: &TaskSet,
+    dir: &Path,
+    contracts: Option<&Contracts>,
+) -> Result<Meta> {
     let versions = record_versions(experiment)?;
     let wanted = Meta {
         schema: 1,
@@ -109,6 +119,7 @@ pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> 
         effort: experiment.effort.clone(),
         repo_head: set.repo_head.clone(),
         cli_versions: versions,
+        contracts_sha256: contracts.map(Contracts::hash),
         started_at: now_secs(),
     };
     let Some(recorded) = Meta::load(dir)? else {
@@ -121,6 +132,13 @@ pub fn lock(experiment: &Experiment, set: &TaskSet, dir: &Path) -> Result<Meta> 
              start a new data directory instead of changing it midway",
             recorded.model, recorded.effort
         )));
+    }
+    if recorded.contracts_sha256 != wanted.contracts_sha256 {
+        return Err(MpwError::InvalidInput(
+            "the interface contracts differ from the ones this run started with; start a new \
+             data directory instead of changing them midway"
+                .into(),
+        ));
     }
     if recorded.cli_versions != wanted.cli_versions {
         return Err(MpwError::InvalidInput(format!(
@@ -148,6 +166,28 @@ pub fn read_results(dir: &Path) -> Result<Vec<TrialResult>> {
             })
         })
         .collect()
+}
+
+/// Fills the partial score of results that have none, from the logs kept in `dir/raw`: the
+/// task's targets come from `taskset.json`, or from the logs `validate` left when an older
+/// task set has none. Results written before partial scoring existed get one this way; nothing
+/// is written back.
+pub fn fill_scores(dir: &Path, set: &TaskSet, results: &mut [TrialResult]) {
+    let raw = dir.join("raw");
+    for result in results.iter_mut() {
+        if result.targets_total.is_some() || !result.status.counts() || result.oracle.is_empty() {
+            continue;
+        }
+        let Some(task) = set.tasks.iter().find(|task| task.id == result.task) else {
+            continue;
+        };
+        let mut task = task.clone();
+        if task.targets.is_empty() {
+            task.targets =
+                trial::targets_from_logs(&task, &raw.join(format!("validate-{}", task.id)));
+        }
+        trial::score(result, &task, &raw.join(result.key().id()));
+    }
 }
 
 fn append_result(dir: &Path, result: &TrialResult) -> Result<()> {
@@ -260,6 +300,9 @@ pub struct Summary {
     pub skipped_done: usize,
     pub blocked: usize,
     pub setup_errors: usize,
+    /// Why the run stopped before the plan was done (a usage limit, refused credentials), with
+    /// the reset time when the provider gave one.
+    pub stopped: Option<String>,
 }
 
 /// Runs the planned trials that are neither done nor blocked, up to `max_trials`.
@@ -319,6 +362,24 @@ pub fn execute(
                 item.key.id(),
                 result.note.as_deref().unwrap_or("unknown error")
             ));
+            // Every later trial would meet the same wall and spend nothing useful: stop, say
+            // when to come back, and leave the rest for the next run.
+            if let Some(error) = result.api_error.as_ref().filter(|e| e.kind.stops_run()) {
+                let when = error
+                    .resets
+                    .as_deref()
+                    .map_or_else(String::new, |at| format!("; resets {at}"));
+                let reason = format!(
+                    "stopped after {}: {}{when}. Run the same command again after the reset to \
+                     continue; {} is retried.",
+                    item.key.id(),
+                    error.kind.label(),
+                    item.key.id()
+                );
+                progress(&reason);
+                summary.stopped = Some(reason);
+                break;
+            }
             continue;
         }
         if task.split == Split::Train && !condition.learn.is_empty() {
@@ -352,6 +413,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 
@@ -387,6 +449,7 @@ mod tests {
             data: dir,
             work: dir,
             mpw: "mpw".into(),
+            contracts: None,
         }
     }
 

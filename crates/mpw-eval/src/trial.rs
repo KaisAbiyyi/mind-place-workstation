@@ -1,9 +1,12 @@
 //! One trial: one task, one condition, one replicate. Also the oracle check that proves a task
 //! is usable at all.
 
+use crate::agent_error::{self, ApiError};
 use crate::config::{Condition, Experiment};
+use crate::contracts::Contracts;
 use crate::proc::{self, expand, git, placeholders, Env, Exit, Job, Vars};
 use crate::taskset::{Split, Task, TaskSet, Validation};
+use crate::tests_out;
 use crate::worktree::Worktree;
 use mpw_core::ledger::{self, Usage};
 use mpw_core::{MpwError, Result};
@@ -35,7 +38,9 @@ pub enum Status {
     Failed,
     /// The agent hit the time limit; the tests still ran on whatever it left.
     AgentTimeout,
-    /// The harness could not run the trial. It says nothing about the agent and is retried.
+    /// The harness could not run the trial, or the model provider refused the agent (usage
+    /// limit, rate limit, server error, credentials). It says nothing about the agent and is
+    /// retried.
     SetupError,
 }
 
@@ -73,6 +78,10 @@ pub struct TrialResult {
     pub model: String,
     pub effort: String,
     pub prompt_sha256: String,
+    /// Hash of the frozen interface contract that went into the prompt, when the experiment
+    /// uses contracts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_sha256: Option<String>,
     /// Hash of the files the condition added to or changed in the worktree before the agent
     /// started.
     pub context_sha256: String,
@@ -84,10 +93,28 @@ pub struct TrialResult {
     pub oracle: Vec<OracleRun>,
     pub change: String,
     pub note: Option<String>,
+    /// Set when the provider refused the agent; the trial is then a `SetupError`. Tokens spent
+    /// before the refusal stay in `usage` and `total_tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error: Option<ApiError>,
+    /// Of the task's target tests (`Task::targets`), how many passed. Absent when the task
+    /// has no targets or the trial never reached the oracle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_passed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_total: Option<u32>,
     pub finished_at: i64,
 }
 
 impl TrialResult {
+    /// Share of the target tests that passed, from 0 to 1.
+    pub fn partial_score(&self) -> Option<f64> {
+        match (self.targets_passed, self.targets_total) {
+            (Some(passed), Some(total)) if total > 0 => Some(f64::from(passed) / f64::from(total)),
+            _ => None,
+        }
+    }
+
     pub fn key(&self) -> TrialKey {
         TrialKey {
             task: self.task.clone(),
@@ -167,6 +194,9 @@ pub struct Context<'a> {
     pub work: &'a Path,
     /// Path of the `mpw` binary, for `{mpw}`.
     pub mpw: String,
+    /// Frozen interface contracts, when the experiment uses them: each task's contract is
+    /// appended to its prompt, and a task without one does not run.
+    pub contracts: Option<&'a Contracts>,
 }
 
 impl Context<'_> {
@@ -193,10 +223,6 @@ impl Context<'_> {
     pub fn raw_dir(&self, key: &TrialKey) -> PathBuf {
         self.data.join("raw").join(key.id())
     }
-
-    fn work_dir(&self, key: &TrialKey) -> PathBuf {
-        self.work.join(key.id())
-    }
 }
 
 /// Why a condition cannot run for this task, or `None` when it can. A blocked trial is not
@@ -209,6 +235,12 @@ pub fn blocked_reason(
 ) -> Option<String> {
     if let Some(requires) = &condition.requires {
         return Some(format!("waiting for {requires}"));
+    }
+    if context
+        .contracts
+        .is_some_and(|contracts| contracts.get(&task.id).is_none())
+    {
+        return Some("no frozen interface contract for this task".into());
     }
     let mut vars = context.base_vars(task, name);
     for key in ["worktree", "task_file", "prompt_file", "result_dir"] {
@@ -297,6 +329,27 @@ pub fn run_oracle(
     Ok(runs)
 }
 
+/// Fills the partial score from the oracle logs in `raw`. Nothing when the task has no targets.
+pub fn score(result: &mut TrialResult, task: &Task, raw: &Path) {
+    if task.targets.is_empty() {
+        return;
+    }
+    let runs = tests_out::read_runs(raw, "oracle", task.oracle.len());
+    result.targets_passed = Some(tests_out::passed_targets(&task.targets, &runs));
+    result.targets_total = Some(task.targets.len() as u32);
+}
+
+/// The first oracle run whose log shows the linker could not open its output file, which
+/// happens when another process still has it open.
+fn locked_output(raw: &Path, label: &str, count: usize) -> Option<usize> {
+    (0..count).find(|index| {
+        ["err", "out"].iter().any(|ext| {
+            std::fs::read_to_string(raw.join(format!("{label}-{index}.{ext}")))
+                .is_ok_and(|text| text.contains("LNK1104"))
+        })
+    })
+}
+
 fn all_passed(runs: &[OracleRun]) -> bool {
     !runs.is_empty() && runs.iter().all(OracleRun::passed)
 }
@@ -337,8 +390,44 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .map_err(|err| MpwError::Unavailable(format!("write {}: {err}", path.display())))
 }
 
-pub fn prompt_for(task: &Task) -> String {
-    format!("{INSTRUCTION}\n{}\n", task.statement.trim())
+/// A retried trial writes its raw data to the same place as the attempt before it. That earlier
+/// attempt (an API error, an interrupted run) is evidence, so it is moved aside to
+/// `raw/<trial>.attempt-<n>` instead of being overwritten.
+fn keep_earlier_attempt(raw: &Path) -> Result<()> {
+    if !raw.exists() {
+        return Ok(());
+    }
+    let name = raw
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let aside = (1..)
+        .map(|n| raw.with_file_name(format!("{name}.attempt-{n}")))
+        .find(|path| !path.exists())
+        .ok_or_else(|| MpwError::ContractViolation("no free attempt name".into()))?;
+    std::fs::rename(raw, &aside).map_err(|err| {
+        MpwError::Unavailable(format!(
+            "move earlier attempt {} aside: {err}",
+            raw.display()
+        ))
+    })
+}
+
+/// Heading of the contract section. The contract names what the owner's tests call; it says
+/// nothing about how to build it.
+const CONTRACT_HEADING: &str = "\
+# Interface contract
+
+The hidden tests use these names exactly. Make them exist with these names; everything else is
+up to you.
+";
+
+pub fn prompt_for(task: &Task, contract: Option<&str>) -> String {
+    let mut prompt = format!("{INSTRUCTION}\n{}\n", task.statement.trim());
+    if let Some(contract) = contract {
+        prompt.push_str(&format!("\n{CONTRACT_HEADING}\n{}\n", contract.trim()));
+    }
+    prompt
 }
 
 /// Runs one trial end to end. Failures of the harness itself become a `SetupError` result
@@ -355,7 +444,10 @@ pub fn run_trial(
         condition: name.to_owned(),
         replicate,
     };
-    let prompt = prompt_for(task);
+    let contract = context
+        .contracts
+        .and_then(|contracts| contracts.get(&task.id));
+    let prompt = prompt_for(task, contract);
     let mut result = TrialResult {
         schema: RESULT_SCHEMA,
         trial: key.id(),
@@ -369,6 +461,10 @@ pub fn run_trial(
         model: context.experiment.model.clone(),
         effort: context.experiment.effort.clone(),
         prompt_sha256: sha_hex(prompt.as_bytes()),
+        contract_sha256: context
+            .contracts
+            .and_then(|contracts| contracts.sha256(&task.id))
+            .map(str::to_owned),
         context_sha256: String::new(),
         agent_exit: None,
         duration_ms: 0,
@@ -377,6 +473,9 @@ pub fn run_trial(
         oracle: Vec::new(),
         change: String::new(),
         note: None,
+        api_error: None,
+        targets_passed: None,
+        targets_total: None,
         finished_at: 0,
     };
     if let Err(err) = trial_body(context, task, name, condition, &key, &prompt, &mut result) {
@@ -399,7 +498,8 @@ fn trial_body(
 ) -> Result<()> {
     let experiment = context.experiment;
     let raw = context.raw_dir(key);
-    let worktree = Worktree::add(&experiment.repo, &task.base_sha, &context.work_dir(key))?;
+    keep_earlier_attempt(&raw)?;
+    let worktree = Worktree::add_fresh(&experiment.repo, &task.base_sha, context.work, &key.id())?;
     let env = environment(experiment);
 
     let prompt_file = raw.join("prompt.md");
@@ -449,12 +549,50 @@ fn trial_body(
         .map_err(|err| MpwError::Unavailable(format!("read agent output: {err}")))?;
     result.total_tokens = total_tokens(&usage);
     result.usage = Some(usage);
+    // Whatever the agent left running from its checkout (a test binary, a daemon) would lock
+    // files the oracle rebuilds. It is stopped and noted.
+    let stopped = crate::stray::stop_under(worktree.dir());
     result.change = worktree.change_summary();
+    if let Ok(patch) = worktree.change_patch() {
+        write(&raw.join("change.patch"), &patch)?;
+    }
+
+    // The provider refused the agent: nothing was measured, so the oracle is not run and the
+    // trial is retried later. A timeout is the agent's own and is judged as usual.
+    let printed = std::fs::read_to_string(&outcome.stdout).unwrap_or_default();
+    if let Some(error) = agent_error::detect(&printed) {
+        result.status = Status::SetupError;
+        result.passed = false;
+        result.note = Some(error.describe());
+        result.api_error = Some(error);
+        return Ok(());
+    }
 
     let present: Vec<String> = task.test_files.clone();
     worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
     let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
     let passed = all_passed(&runs);
+    score(result, task, &raw);
+    if !stopped.is_empty() {
+        let ids: Vec<String> = stopped.iter().map(u32::to_string).collect();
+        result.note = Some(format!(
+            "stopped {} process(es) the agent left running in its checkout: {}",
+            stopped.len(),
+            ids.join(", ")
+        ));
+    }
+    // A build output the oracle could not overwrite is the machine's fault, not the agent's.
+    if !passed {
+        if let Some(index) = locked_output(&raw, "oracle", runs.len()) {
+            result.oracle = runs;
+            result.status = Status::SetupError;
+            result.note = Some(format!(
+                "oracle {index} could not write its build output (LNK1104: file in use); \
+                 the agent's change is kept in change.patch"
+            ));
+            return Ok(());
+        }
+    }
     result.oracle = runs;
     result.passed = passed;
     result.status = if passed {
@@ -467,6 +605,14 @@ fn trial_body(
     Ok(())
 }
 
+/// The task's target tests, from the per-test results `validate` logged in `logs`
+/// (`before-<n>.out` on the parent commit, `after-<n>.out` on the merge commit).
+pub fn targets_from_logs(task: &Task, logs: &Path) -> Vec<String> {
+    let before = tests_out::read_runs(logs, "before", task.oracle.len());
+    let after = tests_out::read_runs(logs, "after", task.oracle.len());
+    tests_out::targets(&before, &after)
+}
+
 /// Replays each task without an agent: the owner's tests must fail on the parent commit and
 /// pass on the merge commit. Progress goes to `log`, one line per task.
 pub fn validate(
@@ -477,9 +623,10 @@ pub fn validate(
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     for task in &mut set.tasks {
+        let logs = data.join("raw").join(format!("validate-{}", task.id));
         let check = |sha: &str, label: &str| -> Result<bool> {
-            let dir = work.join(format!("validate-{}-{label}", task.id));
-            let tree = Worktree::add(&experiment.repo, sha, &dir)?;
+            let name = format!("validate-{}-{label}", task.id);
+            let tree = Worktree::add_fresh(&experiment.repo, sha, work, &name)?;
             tree.apply_tests(&task.merge_sha, &task.test_files, &task.removed_tests)?;
             let runs = run_oracle(
                 experiment,
@@ -496,6 +643,7 @@ pub fn validate(
             fails_before,
             passes_after,
         });
+        task.targets = targets_from_logs(task, &logs);
         log(&format!(
             "{}: fails before = {fails_before}, passes after = {passes_after}",
             task.id
