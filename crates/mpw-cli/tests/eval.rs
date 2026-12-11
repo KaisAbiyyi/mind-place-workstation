@@ -140,6 +140,11 @@ fn interface_contracts_must_be_frozen_and_survive_a_rebuild() {
     assert!(!dir.join("results.jsonl").exists());
     assert!(!dir.join("meta.json").exists());
 
+    // The completeness check reads drafts, before anything is frozen.
+    let checked = cli(&["eval", "check-contracts", "--dir", dir_arg]).unwrap();
+    assert!(checked.contains("pr-2: "), "{checked}");
+    assert!(checked.contains("heuristic"), "{checked}");
+
     let frozen = cli(&["eval", "freeze", "--dir", dir_arg]).unwrap();
     assert!(frozen.contains("froze 1 interface contracts"), "{frozen}");
     assert!(cli(&["eval", "freeze", "--dir", dir_arg]).is_err());

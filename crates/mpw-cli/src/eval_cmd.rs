@@ -7,10 +7,11 @@ use crate::args::{usage, Args};
 use crate::render::{line, output};
 use mpw_core::{MpwError, Result};
 use mpw_eval::config::{self, Experiment};
+use mpw_eval::contract_gaps;
 use mpw_eval::contracts::{self, Contracts};
 use mpw_eval::report::{self, Inputs};
 use mpw_eval::run::{self, Filter};
-use mpw_eval::taskset::{self, Split, TaskSet};
+use mpw_eval::taskset::{self, Split, Task, TaskSet};
 use mpw_eval::trial::{self, Context};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -30,6 +31,7 @@ USAGE: mpw eval <COMMAND> --dir <data directory> [--json]
       [--replicate ..] [--work <dir>]   START THE AGENT and spend quota; resumable
   report [--baseline A]                 rebuild report.md and summary.json from the raw data
   freeze                                freeze the interface contracts in contracts/<task>.md
+  check-contracts                       list names the hidden tests use that a contract leaves out
                                         (one per task, written by the owner); afterwards a
                                         changed, added or missing contract stops the run
 
@@ -56,6 +58,7 @@ pub fn run(items: &[String]) -> Result<String> {
         "run" => execute(&mut args, &dir),
         "report" => make_report(&mut args, &dir),
         "freeze" => freeze(&mut args, &dir),
+        "check-contracts" => check_contracts(&mut args, &dir),
         other => Err(usage(format!(
             "unknown eval command '{other}'; run `mpw eval --help`"
         ))),
@@ -335,6 +338,44 @@ fn freeze(args: &mut Args, dir: &Path) -> Result<String> {
     output(json, text, json!({ "hash": hash, "files": lock.files }))
 }
 
+fn check_contracts(args: &mut Args, dir: &Path) -> Result<String> {
+    let json = args.json;
+    args.positionals([])?;
+    let (experiment, set) = load(dir)?;
+    let texts = contracts::read_drafts(dir)?;
+    let tasks: Vec<&Task> = set.runnable().collect();
+    let gaps = contract_gaps::check(&experiment.repo, &tasks, &texts)?;
+    let without: Vec<&str> = tasks
+        .iter()
+        .filter(|task| !texts.contains_key(&task.id))
+        .map(|task| task.id.as_str())
+        .collect();
+    let mut text = Vec::new();
+    for gap in &gaps {
+        if gap.missing.is_empty() {
+            text.push(format!("{}: complete", gap.task));
+        } else {
+            text.push(format!(
+                "{}: {} name(s) the hidden tests use are not in the contract: {}",
+                gap.task,
+                gap.missing.len(),
+                gap.missing.join(", ")
+            ));
+        }
+    }
+    if !without.is_empty() {
+        text.push(format!("no contract: {}", without.join(", ")));
+    }
+    text.push(
+        "names are found by a heuristic; review each before adding it to a contract".to_owned(),
+    );
+    output(
+        json,
+        text,
+        json!({ "gaps": gaps, "without_contract": without }),
+    )
+}
+
 fn make_report(args: &mut Args, dir: &Path) -> Result<String> {
     let (experiment, set) = load(dir)?;
     let work = work_dir(args, &experiment);
@@ -347,7 +388,8 @@ fn make_report(args: &mut Args, dir: &Path) -> Result<String> {
     if !experiment.conditions.contains_key(&baseline) {
         return Err(usage(format!("--baseline {baseline} is not a condition")));
     }
-    let results = run::read_results(dir)?;
+    let mut results = run::read_results(dir)?;
+    run::fill_scores(dir, &set, &mut results);
     let bytes = std::fs::read(dir.join(run::RESULTS)).unwrap_or_default();
     let contracts = contracts::load(dir)?;
     let ctx = context(&experiment, dir, &work, contracts.as_ref());

@@ -225,6 +225,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 

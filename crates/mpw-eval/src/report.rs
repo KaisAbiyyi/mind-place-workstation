@@ -68,6 +68,10 @@ pub struct Metrics {
     pub median_tokens: Option<f64>,
     pub median_duration_s: Option<f64>,
     pub median_cost_usd: Option<f64>,
+    /// Mean share of the target tests that passed, over the trials that have one.
+    pub mean_partial_score: Option<f64>,
+    /// How many trials have a partial score.
+    pub scored: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,6 +93,7 @@ pub struct Comparison {
     pub pass_rate_difference: Option<Interval>,
     pub tokens: Paired,
     pub duration_s: Paired,
+    pub partial_score: Paired,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -126,6 +131,7 @@ struct Cell {
     passed: usize,
     tokens: Vec<f64>,
     durations: Vec<f64>,
+    scores: Vec<f64>,
 }
 
 impl Cell {
@@ -162,6 +168,9 @@ fn cells<'a>(
             entry.0.tokens.push(tokens as f64);
         }
         entry.0.durations.push(result.duration_ms as f64 / 1000.0);
+        if let Some(score) = result.partial_score() {
+            entry.0.scores.push(score);
+        }
         entry.1.push(result);
     }
     map
@@ -284,6 +293,8 @@ pub fn build(inputs: &Inputs) -> Report {
                 median_cost_usd: stats::median(&collect(&|r| {
                     r.usage.as_ref().and_then(|u| u.reported_cost_usd)
                 })),
+                mean_partial_score: stats::mean(&collect(&TrialResult::partial_score)),
+                scored: collect(&TrialResult::partial_score).len(),
             });
         }
     }
@@ -331,6 +342,7 @@ pub fn build(inputs: &Inputs) -> Report {
                 ),
                 tokens: paired(&tasks, &cells, baseline, other, |c| &c.tokens, seed ^ 1),
                 duration_s: paired(&tasks, &cells, baseline, other, |c| &c.durations, seed ^ 2),
+                partial_score: paired(&tasks, &cells, baseline, other, |c| &c.scores, seed ^ 3),
             });
         }
     }
@@ -516,21 +528,25 @@ pub fn render(report: &Report) -> String {
     let _ = writeln!(
         w,
         "Pass rate is first-attempt: each trial is one attempt, judged by the owner's tests. \
-         Tokens count input, cache read, cache write and output.\n"
+         Tokens count input, cache read, cache write and output. The partial score is the \
+         share of the task's target tests (those that fail before the PR and pass after it) \
+         that passed, averaged over the trials that have one.\n"
     );
     let _ = writeln!(
         w,
-        "| Condition | Scope | Trials | Pass rate | Median tokens | Median duration (s) | Median cost (USD) |\n\
-         | --- | --- | --- | --- | --- | --- | --- |"
+        "| Condition | Scope | Trials | Pass rate | Mean partial score (trials) | Median tokens | Median duration (s) | Median cost (USD) |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     for row in &report.metrics {
         let _ = writeln!(
             w,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} ({}) | {} | {} | {} |",
             row.condition,
             row.scope.label(),
             row.trials,
             number(row.pass_rate, 3),
+            number(row.mean_partial_score, 3),
+            row.scored,
             number(row.median_tokens, 0),
             number(row.median_duration_s, 1),
             number(row.median_cost_usd, 4)
@@ -576,6 +592,26 @@ pub fn render(report: &Report) -> String {
                 number(row.duration_s.median_baseline, 1),
                 number(row.duration_s.median_other, 1),
                 row.duration_s.wilcoxon.p_value
+            );
+        }
+        let _ = writeln!(
+            w,
+            "\nPartial score per task (median over replicates), paired:\n\n\
+             | Condition | Scope | Tasks | Median {b} → other | Wilcoxon p | Mean difference |\n\
+             | --- | --- | --- | --- | --- | --- |",
+            b = report.baseline
+        );
+        for row in &report.comparisons {
+            let _ = writeln!(
+                w,
+                "| {} | {} | {} | {} → {} | {:.4} | {} |",
+                row.condition,
+                row.scope.label(),
+                row.partial_score.n,
+                number(row.partial_score.median_baseline, 3),
+                number(row.partial_score.median_other, 3),
+                row.partial_score.wilcoxon.p_value,
+                interval(&row.partial_score.difference, 3)
             );
         }
         let most = report
@@ -687,6 +723,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 
@@ -730,6 +767,8 @@ mod tests {
             change: String::new(),
             note: None,
             api_error: None,
+            targets_passed: None,
+            targets_total: None,
             finished_at: 0,
         }
     }
@@ -833,6 +872,35 @@ mod tests {
         assert_eq!(metric("A", Scope::HeldOut).trials, 6);
         assert_eq!(metric("B", Scope::All).pass_rate, Some(1.0));
         assert!((metric("A", Scope::All).pass_rate.unwrap() - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_partial_score_is_averaged_and_compared_per_task() {
+        let (experiment, set, mut results) = fixture();
+        // Without targets nothing is scored.
+        let before = report_of(&experiment, &set, &results);
+        assert_eq!(before.metrics[0].scored, 0);
+        assert_eq!(before.metrics[0].mean_partial_score, None);
+        for result in &mut results {
+            result.targets_total = Some(4);
+            result.targets_passed = Some(if result.condition == "A" { 1 } else { 3 });
+        }
+        let report = report_of(&experiment, &set, &results);
+        let all_a = report
+            .metrics
+            .iter()
+            .find(|m| m.condition == "A" && m.scope == Scope::All)
+            .unwrap();
+        assert_eq!((all_a.scored, all_a.mean_partial_score), (24, Some(0.25)));
+        let compared = report
+            .comparisons
+            .iter()
+            .find(|c| c.condition == "B" && c.scope == Scope::All)
+            .unwrap();
+        assert_eq!(compared.partial_score.median_baseline, Some(0.25));
+        assert_eq!(compared.partial_score.median_other, Some(0.75));
+        assert!(render(&report).contains("| A | all tasks | 24 | "));
+        assert!(render(&report).contains("0.250 → 0.750"));
     }
 
     #[test]

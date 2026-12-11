@@ -6,6 +6,7 @@
 
 pub mod agent_error;
 pub mod config;
+pub mod contract_gaps;
 pub mod contracts;
 pub mod proc;
 pub mod report;
@@ -13,5 +14,6 @@ pub mod run;
 pub mod stats;
 pub mod stray;
 pub mod taskset;
+pub mod tests_out;
 pub mod trial;
 pub mod worktree;

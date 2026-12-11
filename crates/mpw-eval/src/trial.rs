@@ -6,6 +6,7 @@ use crate::config::{Condition, Experiment};
 use crate::contracts::Contracts;
 use crate::proc::{self, expand, git, placeholders, Env, Exit, Job, Vars};
 use crate::taskset::{Split, Task, TaskSet, Validation};
+use crate::tests_out;
 use crate::worktree::Worktree;
 use mpw_core::ledger::{self, Usage};
 use mpw_core::{MpwError, Result};
@@ -96,10 +97,24 @@ pub struct TrialResult {
     /// before the refusal stay in `usage` and `total_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_error: Option<ApiError>,
+    /// Of the task's target tests (`Task::targets`), how many passed. Absent when the task
+    /// has no targets or the trial never reached the oracle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_passed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_total: Option<u32>,
     pub finished_at: i64,
 }
 
 impl TrialResult {
+    /// Share of the target tests that passed, from 0 to 1.
+    pub fn partial_score(&self) -> Option<f64> {
+        match (self.targets_passed, self.targets_total) {
+            (Some(passed), Some(total)) if total > 0 => Some(f64::from(passed) / f64::from(total)),
+            _ => None,
+        }
+    }
+
     pub fn key(&self) -> TrialKey {
         TrialKey {
             task: self.task.clone(),
@@ -314,6 +329,16 @@ pub fn run_oracle(
     Ok(runs)
 }
 
+/// Fills the partial score from the oracle logs in `raw`. Nothing when the task has no targets.
+pub fn score(result: &mut TrialResult, task: &Task, raw: &Path) {
+    if task.targets.is_empty() {
+        return;
+    }
+    let runs = tests_out::read_runs(raw, "oracle", task.oracle.len());
+    result.targets_passed = Some(tests_out::passed_targets(&task.targets, &runs));
+    result.targets_total = Some(task.targets.len() as u32);
+}
+
 /// The first oracle run whose log shows the linker could not open its output file, which
 /// happens when another process still has it open.
 fn locked_output(raw: &Path, label: &str, count: usize) -> Option<usize> {
@@ -449,6 +474,8 @@ pub fn run_trial(
         change: String::new(),
         note: None,
         api_error: None,
+        targets_passed: None,
+        targets_total: None,
         finished_at: 0,
     };
     if let Err(err) = trial_body(context, task, name, condition, &key, &prompt, &mut result) {
@@ -545,6 +572,7 @@ fn trial_body(
     worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
     let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
     let passed = all_passed(&runs);
+    score(result, task, &raw);
     if !stopped.is_empty() {
         let ids: Vec<String> = stopped.iter().map(u32::to_string).collect();
         result.note = Some(format!(
@@ -577,6 +605,14 @@ fn trial_body(
     Ok(())
 }
 
+/// The task's target tests, from the per-test results `validate` logged in `logs`
+/// (`before-<n>.out` on the parent commit, `after-<n>.out` on the merge commit).
+pub fn targets_from_logs(task: &Task, logs: &Path) -> Vec<String> {
+    let before = tests_out::read_runs(logs, "before", task.oracle.len());
+    let after = tests_out::read_runs(logs, "after", task.oracle.len());
+    tests_out::targets(&before, &after)
+}
+
 /// Replays each task without an agent: the owner's tests must fail on the parent commit and
 /// pass on the merge commit. Progress goes to `log`, one line per task.
 pub fn validate(
@@ -587,6 +623,7 @@ pub fn validate(
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     for task in &mut set.tasks {
+        let logs = data.join("raw").join(format!("validate-{}", task.id));
         let check = |sha: &str, label: &str| -> Result<bool> {
             let name = format!("validate-{}-{label}", task.id);
             let tree = Worktree::add_fresh(&experiment.repo, sha, work, &name)?;
@@ -606,6 +643,7 @@ pub fn validate(
             fails_before,
             passes_after,
         });
+        task.targets = targets_from_logs(task, &logs);
         log(&format!(
             "{}: fails before = {fails_before}, passes after = {passes_after}",
             task.id

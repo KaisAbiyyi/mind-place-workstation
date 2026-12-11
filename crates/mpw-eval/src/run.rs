@@ -8,7 +8,8 @@ use crate::contracts::Contracts;
 use crate::proc::{self, Job};
 use crate::taskset::{Split, Task, TaskSet};
 use crate::trial::{
-    blocked_reason, environment, now_secs, run_hooks, run_trial, Context, TrialKey, TrialResult,
+    self, blocked_reason, environment, now_secs, run_hooks, run_trial, Context, TrialKey,
+    TrialResult,
 };
 use mpw_core::{MpwError, Result};
 use serde::{Deserialize, Serialize};
@@ -165,6 +166,28 @@ pub fn read_results(dir: &Path) -> Result<Vec<TrialResult>> {
             })
         })
         .collect()
+}
+
+/// Fills the partial score of results that have none, from the logs kept in `dir/raw`: the
+/// task's targets come from `taskset.json`, or from the logs `validate` left when an older
+/// task set has none. Results written before partial scoring existed get one this way; nothing
+/// is written back.
+pub fn fill_scores(dir: &Path, set: &TaskSet, results: &mut [TrialResult]) {
+    let raw = dir.join("raw");
+    for result in results.iter_mut() {
+        if result.targets_total.is_some() || !result.status.counts() || result.oracle.is_empty() {
+            continue;
+        }
+        let Some(task) = set.tasks.iter().find(|task| task.id == result.task) else {
+            continue;
+        };
+        let mut task = task.clone();
+        if task.targets.is_empty() {
+            task.targets =
+                trial::targets_from_logs(&task, &raw.join(format!("validate-{}", task.id)));
+        }
+        trial::score(result, &task, &raw.join(result.key().id()));
+    }
 }
 
 fn append_result(dir: &Path, result: &TrialResult) -> Result<()> {
@@ -390,6 +413,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 
