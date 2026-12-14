@@ -16,6 +16,7 @@
 //! `/v1/projects/<id>/tasks/<kind>/<name>` and `/v1/projects/<id>/rules/budget`.
 
 use crate::board::Board;
+use crate::eval_api::{self, EvalService};
 use crate::runtime::{
     decode, DispatchRequest, HookRequest, PtyCloseRequest, PtyInputRequest, PtyResizeRequest,
     ResumeRequest, Runtime,
@@ -122,6 +123,9 @@ pub struct ServerConfig {
     pub ui_dir: Option<PathBuf>,
     /// Origins besides the server's own that may call the API, matched exactly.
     pub allow_origins: Vec<String>,
+    /// Folder holding the evaluation experiments (`/v1/operator/eval/*`). Defaults to
+    /// `<project>/.mindplace/eval`. Only used when the owner runtime is enabled.
+    pub eval_root: Option<PathBuf>,
 }
 
 /// A bound listener, ready to run.
@@ -138,6 +142,7 @@ struct Shared {
     bind_addr: String,
     project: PathBuf,
     runtime: Option<Arc<Runtime>>,
+    eval: Option<Arc<EvalService>>,
 }
 
 impl Server {
@@ -166,6 +171,21 @@ impl Server {
         let address = listener
             .local_addr()
             .map_err(|err| MpwError::Unavailable(err.to_string()))?;
+        let eval = match &cli {
+            Some(cli) => {
+                let root = config
+                    .eval_root
+                    .clone()
+                    .unwrap_or_else(|| config.project.join(".mindplace").join("eval"));
+                let root = std::path::absolute(root)
+                    .map_err(|err| MpwError::InvalidInput(format!("eval root: {err}")))?;
+                Some(Arc::new(EvalService::new(
+                    root,
+                    cli.to_string_lossy().into_owned(),
+                )))
+            }
+            None => None,
+        };
         let runtime = cli
             .map(|cli| Runtime::open(&config.project, cli, address))
             .transpose()?;
@@ -183,6 +203,7 @@ impl Server {
                 },
                 project: config.project,
                 runtime,
+                eval,
             }),
         })
     }
@@ -451,6 +472,41 @@ fn operator(
         );
     }
     let path = request.path.trim_start_matches("/v1/operator/");
+    if let Some(route) = path.strip_prefix("eval/") {
+        let Some(service) = &shared.eval else {
+            return json_error(
+                stream,
+                404,
+                "MPW_INVALID_INPUT",
+                "eval API not available",
+                &[],
+            );
+        };
+        let body = if request.method == "POST" {
+            if request.content_type.as_deref() != Some("application/json") {
+                return json_error(
+                    stream,
+                    400,
+                    "MPW_INVALID_INPUT",
+                    "eval POST needs application/json",
+                    &[],
+                );
+            }
+            request.body.as_slice()
+        } else {
+            &[]
+        };
+        return match eval_api::route(service, &request.method, route, &request.query, body) {
+            Ok(value) => respond(
+                stream,
+                200,
+                "application/json",
+                value.to_string().as_bytes(),
+                &[],
+            ),
+            Err((status, code, message)) => json_error(stream, status, code, &message, &[]),
+        };
+    }
     let result = match request.method.as_str() {
         "GET" => match path.split('/').collect::<Vec<_>>().as_slice() {
             ["task", project, kind, name] if slug(project) && slug(kind) && slug(name) => {
@@ -816,6 +872,7 @@ where
         project: PathBuf::new(),
         ui_dir: None,
         allow_origins: Vec::new(),
+        eval_root: None,
     };
     let mut args = args.into_iter();
     let mut project = None;
@@ -825,6 +882,9 @@ where
             "--project" => project = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
             "--bind" => config.bind_addr = args.next().ok_or_else(value)?.as_ref().to_owned(),
             "--ui" => config.ui_dir = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
+            "--eval-root" => {
+                config.eval_root = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref()))
+            }
             "--allow-origin" => config
                 .allow_origins
                 .push(args.next().ok_or_else(value)?.as_ref().to_owned()),

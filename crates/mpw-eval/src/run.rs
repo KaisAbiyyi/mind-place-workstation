@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const RESULTS: &str = "results.jsonl";
@@ -313,6 +314,26 @@ pub fn execute(
     max_trials: Option<usize>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Summary> {
+    execute_cancellable(
+        context,
+        set,
+        filter,
+        max_trials,
+        &AtomicBool::new(false),
+        progress,
+    )
+}
+
+/// As [`execute`], but stops before the next trial once `cancel` is set. A trial that is already
+/// running finishes first, so the data stays whole; a later run resumes from what is recorded.
+pub fn execute_cancellable(
+    context: &Context,
+    set: &TaskSet,
+    filter: &Filter,
+    max_trials: Option<usize>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Summary> {
     let experiment = context.experiment;
     let results = read_results(context.data)?;
     let done = finished(&results);
@@ -333,6 +354,13 @@ pub fn execute(
         if item.blocked.is_some() {
             summary.blocked += 1;
             continue;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            summary.stopped = Some(
+                "cancelled: the trial in progress finished; run the same command again to resume"
+                    .to_owned(),
+            );
+            break;
         }
         if max_trials.is_some_and(|max| summary.ran >= max) {
             break;

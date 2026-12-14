@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 getrandom = "0.4"
 mpw-core = { path = "../mpw-core" }
+mpw-eval = { path = "../mpw-eval" }
 mpw-github = { path = "../mpw-github" }
 mpw-notify = { path = "../mpw-notify" }
 portable-pty = "0.9.0"

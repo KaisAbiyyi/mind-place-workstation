@@ -1049,3 +1049,30 @@ fn the_note_about_leftover_processes_survives_a_locked_build_output() {
     assert!(note.contains("stopped 1 process(es)"), "{note}");
     assert!(note.contains("LNK1104"), "{note}");
 }
+
+#[test]
+fn a_cancel_requested_before_the_first_trial_runs_nothing_and_a_later_run_resumes() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let summary =
+        run::execute_cancellable(&ctx, &set, &Filter::default(), None, &cancel, &mut |_| {})
+            .unwrap();
+    assert_eq!(summary.ran, 0);
+    assert!(summary
+        .stopped
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("cancelled"));
+    assert!(run::read_results(&fixture.data).unwrap().is_empty());
+
+    // The same data directory resumes once the cancel is no longer requested.
+    let resume = std::sync::atomic::AtomicBool::new(false);
+    let summary =
+        run::execute_cancellable(&ctx, &set, &Filter::default(), None, &resume, &mut |_| {})
+            .unwrap();
+    assert!(summary.ran > 0);
+    assert!(summary.stopped.is_none());
+}

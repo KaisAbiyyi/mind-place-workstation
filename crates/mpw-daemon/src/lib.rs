@@ -5,6 +5,7 @@
 pub mod board;
 mod chat;
 pub mod client;
+pub mod eval_api;
 pub mod http;
 mod operator;
 pub mod orca;
