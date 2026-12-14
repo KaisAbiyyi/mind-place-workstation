@@ -3,8 +3,13 @@
 //! nothing to do with the agent (pilot 2: pr-43 left out `report::Comparison` and
 //! `Validation::valid`).
 //!
-//! A name needs to be in the contract when the hidden tests use it, it does not exist anywhere
-//! in the repository at the parent commit, and the PR's own non-test files define or use it.
+//! A name needs to be in the contract when the hidden tests use it and either:
+//! 1. It does not exist anywhere in the repository at the parent commit and appears in the PR's
+//!    own non-test files, or
+//! 2. It is a public item (`pub fn`, `pub const`, `pub struct`, `export function`, …) newly added
+//!    by the PR's non-test diff (catching methods/constants such as `as_str`, `load`, `fetch`,
+//!    `failures`, `valid`, or `ALL` whose bare name already existed elsewhere at the base commit).
+//!
 //! Names the tests define for themselves (helpers, local variables) are not in the PR's other
 //! files, so they are not asked for. This is a heuristic for the person writing the contract:
 //! it reads names, not meaning, and a reviewer decides what to add.
@@ -61,11 +66,116 @@ pub fn needed_names(repo: &Path, task: &Task) -> Result<BTreeSet<String>> {
     }
     let at_base = tree_words(repo, &task.base_sha, &[])?;
     let new: BTreeSet<String> = used.difference(&at_base).cloned().collect();
-    if new.is_empty() {
-        return Ok(new);
+    let mut needed = if new.is_empty() {
+        BTreeSet::new()
+    } else {
+        let in_change = tree_words(repo, &task.merge_sha, &task.test_files)?;
+        new.intersection(&in_change).cloned().collect()
+    };
+    let declared = added_public_names(repo, task)?;
+    needed.extend(used.intersection(&declared).cloned());
+    Ok(needed)
+}
+
+/// Public items newly declared in the PR's non-test source files (`base_sha..merge_sha`).
+fn added_public_names(repo: &Path, task: &Task) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for file in &task.source_files {
+        let rust = file.ends_with(".rs");
+        let ts = file.ends_with(".ts") || file.ends_with(".tsx");
+        if !rust && !ts {
+            continue;
+        }
+        let diff = git_output(
+            repo,
+            &["diff", "-U0", &task.base_sha, &task.merge_sha, "--", file],
+            None,
+        )?;
+        names.extend(declared_public_names(&String::from_utf8_lossy(&diff), rust));
     }
-    let in_change = tree_words(repo, &task.merge_sha, &task.test_files)?;
-    Ok(new.intersection(&in_change).cloned().collect())
+    Ok(names)
+}
+
+/// Extracts newly added public item names from a unified diff of one Rust or TypeScript file.
+fn declared_public_names(diff: &str, rust: bool) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for line in diff.lines() {
+        let Some(added) = line.strip_prefix('+') else {
+            continue;
+        };
+        if added.starts_with("++") {
+            continue;
+        }
+        let trimmed = added.trim_start();
+        if let Some(name) = if rust {
+            rust_pub_item(trimmed)
+        } else {
+            ts_export_item(trimmed)
+        } {
+            if name.chars().count() >= 3 {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+fn rust_pub_item(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("pub ")?;
+    for prefix in [
+        "const fn ",
+        "async fn ",
+        "unsafe fn ",
+        "const unsafe fn ",
+        "async unsafe fn ",
+        "fn ",
+        "struct ",
+        "enum ",
+        "trait ",
+        "type ",
+        "mod ",
+        "const ",
+        "static ",
+    ] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            return leading_ident(after);
+        }
+    }
+    None
+}
+
+fn ts_export_item(line: &str) -> Option<&str> {
+    let mut rest = line.strip_prefix("export ")?;
+    if let Some(after) = rest.strip_prefix("default ") {
+        rest = after;
+    }
+    if let Some(after) = rest.strip_prefix("async ") {
+        rest = after;
+    }
+    for prefix in [
+        "function ",
+        "const ",
+        "let ",
+        "class ",
+        "interface ",
+        "type ",
+        "enum ",
+    ] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            return leading_ident(after);
+        }
+    }
+    None
+}
+
+fn leading_ident(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let end = text
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .unwrap_or(text.len());
+    let ident = &text[..end];
+    let first = ident.chars().next()?;
+    (first.is_ascii_alphabetic() || first == '_').then_some(ident)
 }
 
 fn git_show(repo: &Path, sha: &str, file: &str) -> Result<String> {
@@ -448,5 +558,37 @@ fn check() {
             assert!(said.contains(name), "{name} missing from {said:?}");
         }
         assert!(!said.contains("home"));
+    }
+
+    #[test]
+    fn reads_newly_added_public_rust_and_ts_items_from_diff() {
+        let rust_diff = "\
++++ b/crates/mpw-notify/src/outbox.rs
++    pub fn failures(&self, limit: usize) -> Result<Vec<Failure>> {
++    pub const fn as_str(self) -> &'static str {
++    pub const ALL: [Self; 3] = [];
++    pub(crate) fn internal_helper() {}
++    fn private_helper() {}
+-    pub fn removed_fn() {}
++pub struct SkillSearchHit {
+";
+        let found = declared_public_names(rust_diff, true);
+        for wanted in ["failures", "as_str", "ALL", "SkillSearchHit"] {
+            assert!(found.contains(wanted), "{wanted} missing from {found:?}");
+        }
+        for unwanted in ["internal_helper", "private_helper", "removed_fn"] {
+            assert!(!found.contains(unwanted), "{unwanted} should be skipped");
+        }
+
+        let ts_diff = "\
++++ b/ui/src/screens/terminal-text.ts
++export function terminalText() {
++export interface NeedsYouItem {
++function helper() {}
+";
+        let ts_found = declared_public_names(ts_diff, false);
+        assert!(ts_found.contains("terminalText"));
+        assert!(ts_found.contains("NeedsYouItem"));
+        assert!(!ts_found.contains("helper"));
     }
 }

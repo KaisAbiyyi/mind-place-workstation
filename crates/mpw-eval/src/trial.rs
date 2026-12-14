@@ -148,13 +148,23 @@ fn sha_hex(bytes: &[u8]) -> String {
 }
 
 pub fn total_tokens(usage: &Usage) -> Option<u64> {
-    usage.tokens.map(|tokens| {
+    let sum = |tokens: ledger::Tokens| {
         tokens
             .input_tokens
             .saturating_add(tokens.cached_tokens)
             .saturating_add(tokens.cache_creation_tokens)
             .saturating_add(tokens.output_tokens)
-    })
+    };
+    if !usage.by_model.is_empty() {
+        return Some(
+            usage
+                .by_model
+                .values()
+                .copied()
+                .fold(0u64, |acc, tokens| acc.saturating_add(sum(tokens))),
+        );
+    }
+    usage.tokens.map(sum)
 }
 
 /// Names that must not leak into a nested agent session.
@@ -670,6 +680,26 @@ mod tests {
         };
         assert_eq!(total_tokens(&usage), Some(244));
         assert_eq!(total_tokens(&Usage::default()), None);
+
+        let with_by_model = Usage {
+            tokens: Some(Tokens {
+                input_tokens: 1,
+                cached_tokens: 2,
+                cache_creation_tokens: 3,
+                output_tokens: 4,
+            }),
+            by_model: std::collections::BTreeMap::from([(
+                "claude-haiku-5-5".into(),
+                Tokens {
+                    input_tokens: 100,
+                    cached_tokens: 200,
+                    cache_creation_tokens: 30,
+                    output_tokens: 40,
+                },
+            )]),
+            ..Usage::default()
+        };
+        assert_eq!(total_tokens(&with_by_model), Some(370));
     }
 
     #[test]

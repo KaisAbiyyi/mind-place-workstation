@@ -154,11 +154,16 @@ impl Parser {
                             .flatten()
                     })
                     .or_else(|| self.stream.model.clone());
-                let mut total = tokens(&root["usage"]);
+                // In Claude Code print-mode results, `modelUsage` carries the cumulative
+                // session totals across all turns and subagents (matching `total_cost_usd`),
+                // while `usage` can cover only the final result turn (for example after a
+                // background `task-notification` follow-up with `result_index > 0`).
+                let mut total = None;
+                for usage in by_model.values() {
+                    combine(&mut total, *usage);
+                }
                 if total.is_none() {
-                    for usage in by_model.values() {
-                        combine(&mut total, *usage);
-                    }
+                    total = tokens(&root["usage"]);
                 }
                 self.result = Some(Usage {
                     tokens: total,
