@@ -71,6 +71,10 @@ pub struct Task {
     pub mpw_task: Option<String>,
     #[serde(default)]
     pub validation: Option<Validation>,
+    /// Hidden tests that fail on the parent commit and pass on the merge commit, as
+    /// `<oracle index>:<test name>`. Found by `validate`; the partial score counts these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -435,6 +439,7 @@ pub fn build(experiment: &Experiment, limit: Option<usize>) -> Result<TaskSet> {
             oracle,
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         });
     }
     // `git log --reverse` is already oldest first; keep the most recent `limit`.
@@ -515,6 +520,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 

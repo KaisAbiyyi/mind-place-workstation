@@ -54,6 +54,9 @@ pub struct Coverage {
     pub failed: usize,
     pub timed_out: usize,
     pub setup_errors: usize,
+    /// Tokens the agent spent in trials that did not count (a provider refusal mid-task still
+    /// costs quota). Kept apart so the statistics stay clean and the spend stays visible.
+    pub setup_error_tokens: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +68,10 @@ pub struct Metrics {
     pub median_tokens: Option<f64>,
     pub median_duration_s: Option<f64>,
     pub median_cost_usd: Option<f64>,
+    /// Mean share of the target tests that passed, over the trials that have one.
+    pub mean_partial_score: Option<f64>,
+    /// How many trials have a partial score.
+    pub scored: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -86,6 +93,7 @@ pub struct Comparison {
     pub pass_rate_difference: Option<Interval>,
     pub tokens: Paired,
     pub duration_s: Paired,
+    pub partial_score: Paired,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -123,6 +131,7 @@ struct Cell {
     passed: usize,
     tokens: Vec<f64>,
     durations: Vec<f64>,
+    scores: Vec<f64>,
 }
 
 impl Cell {
@@ -159,6 +168,9 @@ fn cells<'a>(
             entry.0.tokens.push(tokens as f64);
         }
         entry.0.durations.push(result.duration_ms as f64 / 1000.0);
+        if let Some(score) = result.partial_score() {
+            entry.0.scores.push(score);
+        }
         entry.1.push(result);
     }
     map
@@ -249,6 +261,11 @@ pub fn build(inputs: &Inputs) -> Report {
                     .iter()
                     .filter(|r| &r.condition == *name && r.status == Status::SetupError)
                     .count(),
+                setup_error_tokens: results
+                    .iter()
+                    .filter(|r| &r.condition == *name && r.status == Status::SetupError)
+                    .filter_map(|r| r.total_tokens)
+                    .sum(),
             }
         })
         .collect();
@@ -276,6 +293,8 @@ pub fn build(inputs: &Inputs) -> Report {
                 median_cost_usd: stats::median(&collect(&|r| {
                     r.usage.as_ref().and_then(|u| u.reported_cost_usd)
                 })),
+                mean_partial_score: stats::mean(&collect(&TrialResult::partial_score)),
+                scored: collect(&TrialResult::partial_score).len(),
             });
         }
     }
@@ -323,6 +342,7 @@ pub fn build(inputs: &Inputs) -> Report {
                 ),
                 tokens: paired(&tasks, &cells, baseline, other, |c| &c.tokens, seed ^ 1),
                 duration_s: paired(&tasks, &cells, baseline, other, |c| &c.durations, seed ^ 2),
+                partial_score: paired(&tasks, &cells, baseline, other, |c| &c.scores, seed ^ 3),
             });
         }
     }
@@ -490,26 +510,43 @@ pub fn render(report: &Report) -> String {
     for row in &report.coverage {
         let _ = writeln!(w, "\n- **{}**: {}", row.condition, row.description);
     }
+    let lost: Vec<String> = report
+        .coverage
+        .iter()
+        .filter(|row| row.setup_error_tokens > 0)
+        .map(|row| format!("{} {}", row.condition, row.setup_error_tokens))
+        .collect();
+    if !lost.is_empty() {
+        let _ = writeln!(
+            w,
+            "\nTokens spent in setup errors (not in the statistics): {}.",
+            lost.join(", ")
+        );
+    }
 
     let _ = writeln!(w, "\n## Per condition\n");
     let _ = writeln!(
         w,
         "Pass rate is first-attempt: each trial is one attempt, judged by the owner's tests. \
-         Tokens count input, cache read, cache write and output.\n"
+         Tokens count input, cache read, cache write and output. The partial score is the \
+         share of the task's target tests (those that fail before the PR and pass after it) \
+         that passed, averaged over the trials that have one.\n"
     );
     let _ = writeln!(
         w,
-        "| Condition | Scope | Trials | Pass rate | Median tokens | Median duration (s) | Median cost (USD) |\n\
-         | --- | --- | --- | --- | --- | --- | --- |"
+        "| Condition | Scope | Trials | Pass rate | Mean partial score (trials) | Median tokens | Median duration (s) | Median cost (USD) |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     for row in &report.metrics {
         let _ = writeln!(
             w,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} ({}) | {} | {} | {} |",
             row.condition,
             row.scope.label(),
             row.trials,
             number(row.pass_rate, 3),
+            number(row.mean_partial_score, 3),
+            row.scored,
             number(row.median_tokens, 0),
             number(row.median_duration_s, 1),
             number(row.median_cost_usd, 4)
@@ -555,6 +592,26 @@ pub fn render(report: &Report) -> String {
                 number(row.duration_s.median_baseline, 1),
                 number(row.duration_s.median_other, 1),
                 row.duration_s.wilcoxon.p_value
+            );
+        }
+        let _ = writeln!(
+            w,
+            "\nPartial score per task (median over replicates), paired:\n\n\
+             | Condition | Scope | Tasks | Median {b} → other | Wilcoxon p | Mean difference |\n\
+             | --- | --- | --- | --- | --- | --- |",
+            b = report.baseline
+        );
+        for row in &report.comparisons {
+            let _ = writeln!(
+                w,
+                "| {} | {} | {} | {} → {} | {:.4} | {} |",
+                row.condition,
+                row.scope.label(),
+                row.partial_score.n,
+                number(row.partial_score.median_baseline, 3),
+                number(row.partial_score.median_other, 3),
+                row.partial_score.wilcoxon.p_value,
+                interval(&row.partial_score.difference, 3)
             );
         }
         let most = report
@@ -666,6 +723,7 @@ mod tests {
             oracle: vec![],
             mpw_task: None,
             validation: None,
+            targets: Vec::new(),
         }
     }
 
@@ -693,6 +751,7 @@ mod tests {
             model: "m".into(),
             effort: "e".into(),
             prompt_sha256: String::new(),
+            contract_sha256: None,
             context_sha256: String::new(),
             agent_exit: Some(0),
             duration_ms: 1000 * tokens / 100,
@@ -707,6 +766,9 @@ mod tests {
             oracle: vec![],
             change: String::new(),
             note: None,
+            api_error: None,
+            targets_passed: None,
+            targets_total: None,
             finished_at: 0,
         }
     }
@@ -813,15 +875,48 @@ mod tests {
     }
 
     #[test]
+    fn the_partial_score_is_averaged_and_compared_per_task() {
+        let (experiment, set, mut results) = fixture();
+        // Without targets nothing is scored.
+        let before = report_of(&experiment, &set, &results);
+        assert_eq!(before.metrics[0].scored, 0);
+        assert_eq!(before.metrics[0].mean_partial_score, None);
+        for result in &mut results {
+            result.targets_total = Some(4);
+            result.targets_passed = Some(if result.condition == "A" { 1 } else { 3 });
+        }
+        let report = report_of(&experiment, &set, &results);
+        let all_a = report
+            .metrics
+            .iter()
+            .find(|m| m.condition == "A" && m.scope == Scope::All)
+            .unwrap();
+        assert_eq!((all_a.scored, all_a.mean_partial_score), (24, Some(0.25)));
+        let compared = report
+            .comparisons
+            .iter()
+            .find(|c| c.condition == "B" && c.scope == Scope::All)
+            .unwrap();
+        assert_eq!(compared.partial_score.median_baseline, Some(0.25));
+        assert_eq!(compared.partial_score.median_other, Some(0.75));
+        assert!(render(&report).contains("| A | all tasks | 24 | "));
+        assert!(render(&report).contains("0.250 → 0.750"));
+    }
+
+    #[test]
     fn setup_errors_are_counted_but_never_enter_the_statistics() {
         let (experiment, set, mut results) = fixture();
         let task = &set.tasks[0];
-        let mut broken = result(task, "A", 1, false, 1);
+        let mut broken = result(task, "A", 1, false, 777);
         broken.status = Status::SetupError;
         results.push(broken);
         let report = report_of(&experiment, &set, &results);
         let coverage = report.coverage.iter().find(|c| c.condition == "A").unwrap();
         assert_eq!((coverage.trials, coverage.setup_errors), (24, 1));
+        // The tokens are not in the statistics, but the spend is still reported.
+        assert_eq!(coverage.setup_error_tokens, 777);
+        assert!(render(&report)
+            .contains("Tokens spent in setup errors (not in the statistics): A 777."));
     }
 
     #[test]

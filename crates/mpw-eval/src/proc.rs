@@ -160,6 +160,9 @@ pub fn run(job: &Job) -> Result<Outcome> {
         command.env_remove(name);
     }
     command.envs(&env.set);
+    // Its own process group, so a timeout can stop everything it started.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let started = Instant::now();
     let mut child = command
         .spawn()
@@ -170,6 +173,7 @@ pub fn run(job: &Job) -> Result<Outcome> {
                 break status.code().map_or(Exit::Signal, Exit::Code);
             }
             Ok(None) if started.elapsed() >= limit => {
+                kill_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break Exit::TimedOut;
@@ -184,6 +188,28 @@ pub fn run(job: &Job) -> Result<Outcome> {
         stdout,
         stderr,
     })
+}
+
+/// Stops a process and everything it started. Killing only the direct child leaves the real
+/// work running when the command is a wrapper (`npm.cmd` starts `cmd.exe`, which starts
+/// `node`): the orphans keep running, hold files open and never write their logs.
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-9", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(any(windows, unix)))]
+    let _ = pid;
 }
 
 /// Runs `git` in `cwd` and returns its standard output.
@@ -243,5 +269,46 @@ mod tests {
             "{\"k\":1}".to_owned(),
         ]);
         assert_eq!(found, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_timeout_stops_what_the_command_started_too() {
+        let dir = tempfile::tempdir().unwrap();
+        // A wrapper that starts a long-running program and waits for it, like npm.cmd.
+        #[cfg(windows)]
+        let argv = {
+            let source = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap())
+                .join(r"System32\PING.EXE");
+            let copy = dir.path().join("grandchild.exe");
+            std::fs::copy(source, &copy).unwrap();
+            vec![
+                "cmd.exe".to_owned(),
+                "/c".to_owned(),
+                format!("{} -n 60 127.0.0.1 & echo done", copy.display()),
+            ]
+        };
+        #[cfg(not(windows))]
+        let argv = {
+            let copy = dir.path().join("grandchild");
+            std::fs::copy("/bin/sleep", &copy).unwrap();
+            vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                format!("{} 60; echo done", copy.display()),
+            ]
+        };
+        let outcome = run(&Job {
+            argv: &argv,
+            cwd: dir.path(),
+            env: &Env::default(),
+            limit: Duration::from_secs(2),
+            log: &dir.path().join("job"),
+            stdin: None,
+        })
+        .unwrap();
+        assert_eq!(outcome.exit, Exit::TimedOut);
+        std::thread::sleep(Duration::from_millis(500));
+        let left = crate::stray::stop_under(dir.path());
+        assert!(left.is_empty(), "still running after the timeout: {left:?}");
     }
 }

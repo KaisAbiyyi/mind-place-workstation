@@ -68,6 +68,36 @@ fn claude_print_result_keeps_totals_and_rate_metadata() {
 }
 
 #[test]
+fn claude_print_result_prefers_cumulative_model_usage_over_final_turn_usage() {
+    // When a background subagent triggers a follow-up result (`result_index: 1`),
+    // Claude Code's `usage` holds only that single turn while `modelUsage` holds
+    // the cumulative session totals across every model and subagent.
+    let json = br#"{
+  "type": "result",
+  "result_index": 1,
+  "num_turns": 1,
+  "duration_ms": 2273,
+  "total_cost_usd": 1.6878,
+  "usage": {"input_tokens": 4, "cache_read_input_tokens": 82371, "cache_creation_input_tokens": 1470, "output_tokens": 261},
+  "modelUsage": {
+    "claude-haiku-5-5": {"inputTokens": 1987, "cacheReadInputTokens": 18385891, "cacheCreationInputTokens": 495101, "outputTokens": 247020},
+    "claude-sonnet-5-5": {"inputTokens": 100, "cacheReadInputTokens": 200, "cacheCreationInputTokens": 50, "outputTokens": 25}
+  }
+}"#;
+    let usage = parse(Provider::Claude, &json[..]);
+    assert_eq!(
+        usage.tokens,
+        Some(Tokens {
+            input_tokens: 2087,
+            cached_tokens: 18_386_091,
+            cache_creation_tokens: 495_151,
+            output_tokens: 247_045,
+        })
+    );
+    assert_eq!(usage.by_model.len(), 2);
+}
+
+#[test]
 fn codex_and_agy_usage_distinguish_missing_counters_from_zero() {
     let codex = br#"
 {"type":"thread.started","thread_id":"thread"}
