@@ -228,9 +228,38 @@ fn resets(message: &str) -> Option<String> {
                 .map(|i| i + "try again at ".len())
         })?;
     let rest = message.get(at..)?;
-    let end = rest.find(['\n', '.', '·']).unwrap_or(rest.len());
-    let found = rest[..end].trim();
+    let found = rest[..end_of_time(rest)].trim();
     (!found.is_empty()).then(|| found.to_owned())
+}
+
+/// Where the reset time ends: at a line break, a `·`, or the full stop of its sentence. The
+/// dots of `a.m.` and `p.m.` are part of the time.
+fn end_of_time(text: &str) -> usize {
+    for (i, c) in text.char_indices() {
+        match c {
+            '\n' | '·' => return i,
+            '.' => {
+                let after = &text[i + 1..];
+                if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+                    continue;
+                }
+                let through = text[..=i].to_ascii_lowercase();
+                if !through.ends_with("a.m.") && !through.ends_with("p.m.") {
+                    return i;
+                }
+                // `p.m.` also ends the sentence when a new one follows ("Please …"); a time
+                // zone in capitals does not start one.
+                let mut next = after.trim_start().chars();
+                if next.next().is_some_and(char::is_uppercase)
+                    && next.next().is_some_and(char::is_lowercase)
+                {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 fn reset_field(value: &Value) -> Option<String> {
@@ -305,6 +334,23 @@ mod tests {
         assert_eq!(detect(turns), None);
         assert_eq!(detect(""), None);
         assert_eq!(detect("plain text, rate limit 429"), None);
+    }
+
+    #[test]
+    fn a_reset_time_keeps_the_dots_of_am_and_pm() {
+        for (message, expected) in [
+            ("limit · resets 3:05 p.m.", "3:05 p.m."),
+            (
+                "limit · resets 3:05 p.m. (Asia/Jakarta). Upgrade to continue.",
+                "3:05 p.m. (Asia/Jakarta)",
+            ),
+            ("Try again at 9 a.m. PST.", "9 a.m. PST"),
+            ("Try again at 9 a.m. Please wait.", "9 a.m."),
+            ("Try again at 3:05 PM. Thanks.", "3:05 PM"),
+            ("resets at 9am\nmore", "9am"),
+        ] {
+            assert_eq!(resets(message).as_deref(), Some(expected), "{message}");
+        }
     }
 
     #[test]

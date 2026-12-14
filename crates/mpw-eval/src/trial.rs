@@ -233,6 +233,36 @@ impl Context<'_> {
     pub fn raw_dir(&self, key: &TrialKey) -> PathBuf {
         self.data.join("raw").join(key.id())
     }
+
+    /// The MPW project a learning condition keeps for one replicate: its own copy, so lessons
+    /// reach neither another condition nor another replicate.
+    pub fn learning_project(&self, key: &TrialKey) -> PathBuf {
+        self.data
+            .join("projects")
+            .join(format!("{}.r{}", key.condition, key.replicate))
+    }
+
+    /// The placeholders that name one trial. Paths are absolute because commands run in other
+    /// directories.
+    fn trial_vars(&self, vars: &mut Vars, key: &TrialKey) {
+        vars.insert("replicate", key.replicate.to_string());
+        vars.insert("trial_dir", absolute(&self.raw_dir(key)));
+        vars.insert("learning_project", absolute(&self.learning_project(key)));
+    }
+}
+
+fn absolute(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn add_note(result: &mut TrialResult, note: String) {
+    result.note = Some(match result.note.take() {
+        Some(earlier) => format!("{earlier}; {note}"),
+        None => note,
+    });
 }
 
 /// Why a condition cannot run for this task, or `None` when it can. A blocked trial is not
@@ -253,7 +283,15 @@ pub fn blocked_reason(
         return Some("no frozen interface contract for this task".into());
     }
     let mut vars = context.base_vars(task, name);
-    for key in ["worktree", "task_file", "prompt_file", "result_dir"] {
+    for key in [
+        "worktree",
+        "task_file",
+        "prompt_file",
+        "result_dir",
+        "replicate",
+        "trial_dir",
+        "learning_project",
+    ] {
         vars.insert(key, String::new());
     }
     let commands = condition
@@ -271,17 +309,19 @@ pub fn blocked_reason(
     None
 }
 
-/// Runs the hooks of a learning condition. They act on the MPW project, not on a worktree.
+/// Runs the hooks of a learning condition. They act on an MPW project, not on a worktree.
 pub fn run_hooks(
     context: &Context,
     task: &Task,
-    name: &str,
+    key: &TrialKey,
     hooks: &[Vec<String>],
     label: &str,
 ) -> Result<()> {
+    let name = &key.condition;
     let mut vars = context.base_vars(task, name);
+    context.trial_vars(&mut vars, key);
     let result_dir = context.data.join("raw").join(format!("hooks-{name}"));
-    vars.insert("result_dir", result_dir.to_string_lossy().into_owned());
+    vars.insert("result_dir", absolute(&result_dir));
     let cwd = context
         .experiment
         .mpw_project
@@ -290,7 +330,7 @@ pub fn run_hooks(
     let env = environment(context.experiment);
     for (index, template) in hooks.iter().enumerate() {
         let argv = expand(template, &vars)?;
-        let log = result_dir.join(format!("{label}-{}-{index}", task.id));
+        let log = result_dir.join(format!("{label}-{}.r{}-{index}", task.id, key.replicate));
         let outcome = proc::run(&Job {
             argv: &argv,
             cwd: &cwd,
@@ -301,9 +341,11 @@ pub fn run_hooks(
         })?;
         if !outcome.exit.success() {
             return Err(MpwError::Unavailable(format!(
-                "{label} hook for condition {name} exited with {:?}: {}",
+                "{label} hook for condition {name} exited with {:?}: {} (see {}); run the same \
+                 command again to retry it",
                 outcome.exit,
-                argv.join(" ")
+                argv.join(" "),
+                outcome.stderr.display()
             )));
         }
     }
@@ -364,8 +406,8 @@ fn all_passed(runs: &[OracleRun]) -> bool {
     !runs.is_empty() && runs.iter().all(OracleRun::passed)
 }
 
-/// Hash of the files that differ from the checked-out commit.
-fn fingerprint(dir: &Path) -> Result<String> {
+/// Hash of the files that differ from the checked-out commit, and of the paths removed from it.
+fn fingerprint(dir: &Path, removed: &[String]) -> Result<String> {
     let listing = git(
         dir,
         &[
@@ -382,6 +424,15 @@ fn fingerprint(dir: &Path) -> Result<String> {
         .collect();
     let mut hasher = Sha256::new();
     for path in paths {
+        hasher.update(path.as_bytes());
+        hasher.update([0]);
+        if let Ok(bytes) = std::fs::read(dir.join(path)) {
+            hasher.update(Sha256::digest(&bytes));
+        }
+    }
+    // Git does not list these: the removal, and whatever `prepare` wrote in their place.
+    for path in removed {
+        hasher.update(b"removed\0");
         hasher.update(path.as_bytes());
         hasher.update([0]);
         if let Ok(bytes) = std::fs::read(dir.join(path)) {
@@ -491,7 +542,7 @@ pub fn run_trial(
     if let Err(err) = trial_body(context, task, name, condition, &key, &prompt, &mut result) {
         result.status = Status::SetupError;
         result.passed = false;
-        result.note = Some(err.to_string());
+        add_note(&mut result, err.to_string());
     }
     result.finished_at = now_secs();
     result
@@ -518,11 +569,18 @@ fn trial_body(
     write(&task_file, &task.statement)?;
 
     let mut vars = context.base_vars(task, name);
+    context.trial_vars(&mut vars, key);
     vars.insert("worktree", worktree.dir().to_string_lossy().into_owned());
-    vars.insert("task_file", task_file.to_string_lossy().into_owned());
-    vars.insert("prompt_file", prompt_file.to_string_lossy().into_owned());
-    vars.insert("result_dir", raw.to_string_lossy().into_owned());
+    vars.insert("task_file", absolute(&task_file));
+    vars.insert("prompt_file", absolute(&prompt_file));
+    vars.insert("result_dir", absolute(&raw));
 
+    // Before `prepare`, so what it compiles replaces the repository's rules.
+    let removed = if condition.strip_static_rules {
+        worktree.strip_static_rules()?
+    } else {
+        Vec::new()
+    };
     for (index, template) in condition.prepare.iter().enumerate() {
         let argv = expand(template, &vars)?;
         let outcome = proc::run(&Job {
@@ -541,7 +599,8 @@ fn trial_body(
             )));
         }
     }
-    result.context_sha256 = fingerprint(worktree.dir())?;
+    result.context_sha256 = fingerprint(worktree.dir(), &removed)?;
+    let start = worktree.mark_start(removed)?;
 
     let agent = expand(&experiment.agent, &vars)?;
     let outcome = proc::run(&Job {
@@ -562,8 +621,20 @@ fn trial_body(
     // Whatever the agent left running from its checkout (a test binary, a daemon) would lock
     // files the oracle rebuilds. It is stopped and noted.
     let stopped = crate::stray::stop_under(worktree.dir());
-    result.change = worktree.change_summary();
-    if let Ok(patch) = worktree.change_patch() {
+    if !stopped.is_empty() {
+        let ids: Vec<String> = stopped.iter().map(u32::to_string).collect();
+        add_note(
+            result,
+            format!(
+                "stopped {} process(es) the agent left running in its checkout: {}",
+                stopped.len(),
+                ids.join(", ")
+            ),
+        );
+    }
+    let since = worktree.since(&start)?;
+    result.change = worktree.change_summary(&since);
+    if let Ok(patch) = worktree.change_patch(&since) {
         write(&raw.join("change.patch"), &patch)?;
     }
 
@@ -573,33 +644,29 @@ fn trial_body(
     if let Some(error) = agent_error::detect(&printed) {
         result.status = Status::SetupError;
         result.passed = false;
-        result.note = Some(error.describe());
+        add_note(result, error.describe());
         result.api_error = Some(error);
         return Ok(());
     }
 
+    worktree.restore(&since)?;
     let present: Vec<String> = task.test_files.clone();
     worktree.apply_tests(&task.merge_sha, &present, &task.removed_tests)?;
     let runs = run_oracle(experiment, task, worktree.dir(), &raw, "oracle")?;
     let passed = all_passed(&runs);
     score(result, task, &raw);
-    if !stopped.is_empty() {
-        let ids: Vec<String> = stopped.iter().map(u32::to_string).collect();
-        result.note = Some(format!(
-            "stopped {} process(es) the agent left running in its checkout: {}",
-            stopped.len(),
-            ids.join(", ")
-        ));
-    }
     // A build output the oracle could not overwrite is the machine's fault, not the agent's.
     if !passed {
         if let Some(index) = locked_output(&raw, "oracle", runs.len()) {
             result.oracle = runs;
             result.status = Status::SetupError;
-            result.note = Some(format!(
-                "oracle {index} could not write its build output (LNK1104: file in use); \
-                 the agent's change is kept in change.patch"
-            ));
+            add_note(
+                result,
+                format!(
+                    "oracle {index} could not write its build output (LNK1104: file in use); \
+                     the agent's change is kept in change.patch"
+                ),
+            );
             return Ok(());
         }
     }

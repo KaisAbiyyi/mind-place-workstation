@@ -26,6 +26,9 @@ pub const KNOWN: &[&str] = &[
     "condition",
     "file",
     "result_dir",
+    "learning_project",
+    "trial_dir",
+    "replicate",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -91,6 +94,11 @@ pub struct OracleRule {
 #[serde(deny_unknown_fields)]
 pub struct Condition {
     pub description: String,
+    /// Remove the repository's static rule files (`CLAUDE.md`, `AGENTS.md`, `.claude/rules/`)
+    /// from the trial checkout before `prepare`, so compiled context replaces them instead of
+    /// stacking on top. Off when absent, so older experiment files keep their behaviour.
+    #[serde(default)]
+    pub strip_static_rules: bool,
     /// Run in the task worktree before the agent starts, in order.
     #[serde(default)]
     pub prepare: Vec<Vec<String>>,
@@ -134,19 +142,22 @@ impl Experiment {
     /// A starting file for `mpw eval init`. The model and effort are left for the owner to fill
     /// in: the harness refuses to run until they are set.
     pub fn template(name: &str, repo: &Path) -> Self {
-        let compile = argv(&[
-            "{mpw}",
-            "context",
-            "compile",
-            "--project",
-            "{project}",
-            "--task",
-            "{mpw_task}",
-            "--role",
-            "implementor",
-            "--out",
-            "{worktree}",
-        ]);
+        let compile_from = |project: &str, extra: &[&str]| {
+            let mut command = argv(&[
+                "{mpw}",
+                "context",
+                "compile",
+                "--project",
+                project,
+                "--task",
+                "{mpw_task}",
+                "--role",
+                "implementor",
+            ]);
+            command.extend(argv(extra));
+            command.extend(argv(&["--out", "{worktree}"]));
+            command
+        };
         let conditions = BTreeMap::from([
             (
                 "A".to_owned(),
@@ -163,7 +174,8 @@ impl Experiment {
                     description: "MPW context compiler, no learning: only the rules the owner \
                                   wrote."
                         .into(),
-                    prepare: vec![compile.clone()],
+                    strip_static_rules: true,
+                    prepare: vec![compile_from("{project}", &[])],
                     ..Condition::default()
                 },
             ),
@@ -171,14 +183,40 @@ impl Experiment {
                 "C".to_owned(),
                 Condition {
                     description: "Compiler plus lessons distilled from train tasks.".into(),
-                    prepare: vec![compile],
-                    // The owner fills these in. Which model distils the lessons (`mpw loop
-                    // distill`) and how a replicate starts again from the rules with no
-                    // lesson both depend on the owner's project, so the harness ships no
-                    // guess: C stays blocked until `requires` is removed.
-                    reset: Vec::new(),
-                    learn: Vec::new(),
-                    requires: Some("owner-configured learn and reset hooks".into()),
+                    strip_static_rules: true,
+                    // C compiles from its own copy of the project: lessons written there never
+                    // reach the other conditions or the owner's project.
+                    prepare: vec![compile_from("{learning_project}", &[])],
+                    reset: vec![argv(&[
+                        "{mpw}",
+                        "eval",
+                        "reset",
+                        "--baseline",
+                        "{project}",
+                        "--project",
+                        "{learning_project}",
+                    ])],
+                    learn: vec![argv(&[
+                        "{mpw}",
+                        "eval",
+                        "learn",
+                        "--project",
+                        "{learning_project}",
+                        "--trial",
+                        "{trial_dir}",
+                        "--task",
+                        "{mpw_task}",
+                        "--model",
+                        "claude-haiku-5-5",
+                    ])],
+                    // `learn` calls a model, and without `--promoter-tier planner` it only
+                    // records candidates, so C would compile the same rules as B. Both are
+                    // the owner's decision: C stays blocked until `requires` is removed.
+                    requires: Some(
+                        "the owner's choice of distiller model, and `--promoter-tier planner` \
+                         on the learn command (without it C learns nothing)"
+                            .into(),
+                    ),
                 },
             ),
             (
@@ -187,21 +225,8 @@ impl Experiment {
                     description: "Ablation: the whole rule chain pasted into the prompt, no \
                                   compiler budget."
                         .into(),
-                    prepare: vec![argv(&[
-                        "{mpw}",
-                        "context",
-                        "compile",
-                        "--project",
-                        "{project}",
-                        "--task",
-                        "{mpw_task}",
-                        "--role",
-                        "implementor",
-                        "--budget",
-                        "1000000",
-                        "--out",
-                        "{worktree}",
-                    ])],
+                    strip_static_rules: true,
+                    prepare: vec![compile_from("{project}", &["--budget", "1000000"])],
                     ..Condition::default()
                 },
             ),
@@ -225,6 +250,17 @@ impl Experiment {
                 "{effort}",
                 "--permission-mode",
                 "bypassPermissions",
+                // Isolation: none of the user's settings, memory, MCP servers or skills, and
+                // no way to publish, so the machine's setup is not a variable.
+                "--setting-sources",
+                "project,local",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--disallowedTools",
+                "Bash(gh:*)",
+                "Bash(git push:*)",
+                "PowerShell(gh:*)",
+                "PowerShell(git push:*)",
             ]),
             cli_versions: vec![argv(&["claude", "--version"])],
             replicates: default_replicates(),
@@ -235,7 +271,7 @@ impl Experiment {
             mpw_project: None,
             mpw_task: None,
             oracles: Vec::new(),
-            env: BTreeMap::new(),
+            env: BTreeMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_owned(), "1".to_owned())]),
             env_remove: Vec::new(),
             conditions,
         }
@@ -330,7 +366,7 @@ impl Experiment {
 
     /// Hash of what has to stay locked between the first and the last trial of a run.
     pub fn lock_hash(&self) -> String {
-        let locked = serde_json::json!({
+        let mut locked = serde_json::json!({
             "model": self.model,
             "effort": self.effort,
             "provider": self.provider,
@@ -339,6 +375,16 @@ impl Experiment {
             "seed": self.seed,
             "held_out_percent": self.held_out_percent,
         });
+        // Added only when in use, so runs started before this option keep their hash.
+        let stripped: Vec<&String> = self
+            .conditions
+            .iter()
+            .filter(|(_, condition)| condition.strip_static_rules)
+            .map(|(name, _)| name)
+            .collect();
+        if !stripped.is_empty() {
+            locked["strip_static_rules"] = serde_json::json!(stripped);
+        }
         format!("{:x}", Sha256::digest(locked.to_string().as_bytes()))
     }
 }
@@ -422,6 +468,56 @@ mod tests {
         }
         let c = &template.conditions["C"];
         assert!(c.requires.is_some());
-        assert!(c.learn.is_empty() && c.reset.is_empty());
+        assert!(!c.learn.is_empty() && !c.reset.is_empty());
+    }
+
+    #[test]
+    fn template_replaces_static_rules_everywhere_but_the_baseline() {
+        let template = ready();
+        assert!(!template.conditions["A"].strip_static_rules);
+        for name in ["B", "C", "D"] {
+            assert!(template.conditions[name].strip_static_rules, "{name}");
+        }
+        // C learns in its own copy; nothing it runs writes to the owner's project.
+        let c = &template.conditions["C"];
+        assert!(c.prepare[0].contains(&"{learning_project}".to_owned()));
+        assert!(!c.learn[0].contains(&"{project}".to_owned()));
+    }
+
+    #[test]
+    fn template_isolates_the_agent_from_the_machine() {
+        let template = ready();
+        for flag in [
+            "--setting-sources",
+            "project,local",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--disallowedTools",
+            "Bash(gh:*)",
+            "Bash(git push:*)",
+        ] {
+            assert!(template.agent.contains(&flag.to_owned()), "{flag}");
+        }
+        assert_eq!(template.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1");
+    }
+
+    #[test]
+    fn an_older_experiment_file_keeps_its_meaning_and_its_lock() {
+        let mut old = ready();
+        for condition in old.conditions.values_mut() {
+            condition.strip_static_rules = false;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = serde_json::to_value(&old).unwrap();
+        for condition in value["conditions"].as_object_mut().unwrap().values_mut() {
+            condition
+                .as_object_mut()
+                .unwrap()
+                .remove("strip_static_rules");
+        }
+        std::fs::write(dir.path().join(FILE), value.to_string()).unwrap();
+        assert_eq!(Experiment::load(dir.path()).unwrap(), old);
+        // Turning the option on changes what is locked.
+        assert_ne!(old.lock_hash(), ready().lock_hash());
     }
 }

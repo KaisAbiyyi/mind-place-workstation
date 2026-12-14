@@ -8,6 +8,7 @@ pub mod agent_error;
 pub mod config;
 pub mod contract_gaps;
 pub mod contracts;
+pub mod learning;
 pub mod proc;
 pub mod report;
 pub mod run;

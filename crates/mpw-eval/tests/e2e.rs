@@ -45,6 +45,9 @@ fn fixture() -> Fixture {
             ("src/a.rs", "todo\n"),
             ("src/b.rs", "todo\n"),
             ("docs/readme.md", "x\n"),
+            ("CLAUDE.md", "@AGENTS.md\n"),
+            ("AGENTS.md", "static rules\n"),
+            (".claude/rules/style.md", "static style rule\n"),
         ],
     );
     commit(
@@ -742,4 +745,307 @@ fn an_oracle_that_cannot_write_its_build_output_is_a_setup_error() {
     let note = results[0].note.as_deref().unwrap();
     assert!(note.contains("LNK1104"), "{note}");
     assert!(fixture.data.join("raw/pr-2.A.r1/change.patch").exists());
+}
+
+/// Every file of the repository's static rules.
+const RULES: [&str; 3] = [".claude/rules/style.md", "AGENTS.md", "CLAUDE.md"];
+
+/// A keeps the repository's rules, `S` strips them and then compiles, `P` only compiles.
+fn isolation_experiment(fixture: &Fixture, agent: &[&str]) -> Experiment {
+    let mut experiment = experiment(fixture);
+    let compile = vec![argv(&[
+        "git",
+        "apply",
+        &format!("{}/context.patch", fixture.patches.to_string_lossy()),
+    ])];
+    let condition = |strip_static_rules, prepare: &Vec<Vec<String>>| Condition {
+        description: "isolation".into(),
+        strip_static_rules,
+        prepare: prepare.clone(),
+        ..Condition::default()
+    };
+    experiment.conditions = BTreeMap::from([
+        ("A".to_owned(), condition(false, &Vec::new())),
+        ("P".to_owned(), condition(false, &compile)),
+        ("S".to_owned(), condition(true, &compile)),
+    ]);
+    experiment.agent = argv(agent);
+    experiment
+}
+
+fn run_one_task(
+    fixture: &Fixture,
+    experiment: &Experiment,
+    set: &TaskSet,
+    data: &Path,
+) -> Vec<mpw_eval::trial::TrialResult> {
+    let mut ctx = context(experiment, fixture);
+    ctx.data = data;
+    std::fs::create_dir_all(data).unwrap();
+    let filter = Filter {
+        tasks: vec!["pr-2".into()],
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    run::execute(&ctx, set, &filter, None, &mut |_| {}).unwrap();
+    run::read_results(data).unwrap()
+}
+
+#[test]
+fn stripped_conditions_replace_the_static_rules_instead_of_stacking_on_them() {
+    let fixture = fixture();
+    // The agent lists the rule files on its disk; the oracle needs all of them to be back.
+    let list = if cfg!(windows) {
+        argv(&[
+            "cmd.exe",
+            "/c",
+            r"for %f in (.claude\rules\style.md AGENTS.md CLAUDE.md) do @if exist %f echo %f",
+        ])
+    } else {
+        argv(&[
+            "sh",
+            "-c",
+            "for f in .claude/rules/style.md AGENTS.md CLAUDE.md; do if [ -f $f ]; then echo $f; fi; done",
+        ])
+    };
+    let mut experiment = isolation_experiment(&fixture, &[]);
+    experiment.agent = list;
+    let mut oracle = argv(&["git", "hash-object", "--"]);
+    oracle.extend(argv(&RULES));
+    experiment.oracles = vec![OracleRule {
+        prefix: "tests/".into(),
+        argv: oracle,
+    }];
+    let set = taskset::build(&experiment, None).unwrap();
+    let results = run_one_task(&fixture, &experiment, &set, &fixture.data);
+    let of = |condition: &str| results.iter().find(|r| r.condition == condition).unwrap();
+    let seen = |condition: &str| -> Vec<String> {
+        std::fs::read_to_string(
+            fixture
+                .data
+                .join(format!("raw/pr-2.{condition}.r1/agent.out")),
+        )
+        .unwrap()
+        .lines()
+        .map(|line| line.trim().replace('\\', "/"))
+        .collect()
+    };
+    assert_eq!(seen("A"), RULES);
+    assert_eq!(seen("P"), RULES);
+    assert!(seen("S").is_empty(), "{:?}", seen("S"));
+
+    // The files are back before the oracle judges, and their removal is not the agent's change.
+    assert!(
+        results.iter().all(|r| r.status == Status::Passed),
+        "{results:?}"
+    );
+    assert_eq!(of("S").change, "");
+    let patch = std::fs::read_to_string(fixture.data.join("raw/pr-2.S.r1/change.patch")).unwrap();
+    assert_eq!(patch, "");
+    // The same compiled file with and without the static rules is a different context.
+    assert_ne!(of("S").context_sha256, of("P").context_sha256);
+    assert_ne!(of("S").context_sha256, of("A").context_sha256);
+    assert_eq!(worktrees(&fixture.repo), 1);
+    // The owner's repository is untouched.
+    assert_eq!(git(&fixture.repo, &["status", "--porcelain"]).unwrap(), "");
+
+    // The agent starts at the same commit with nothing marked deleted.
+    for (argv, data) in [
+        (
+            vec!["git", "status", "--porcelain", "--untracked-files=all"],
+            "status-data",
+        ),
+        (vec!["git", "rev-parse", "HEAD"], "head-data"),
+    ] {
+        let data = fixture.data.with_file_name(data);
+        run_one_task(
+            &fixture,
+            &isolation_experiment(&fixture, &argv),
+            &set,
+            &data,
+        );
+        let printed = |condition: &str| {
+            std::fs::read_to_string(data.join(format!("raw/pr-2.{condition}.r1/agent.out")))
+                .unwrap()
+        };
+        if argv[1] == "status" {
+            // Only the compiled file, as in the unstripped condition: nothing listed as deleted.
+            assert_eq!(printed("S"), printed("P"));
+        } else {
+            assert_eq!(printed("S"), printed("A"));
+        }
+    }
+}
+
+#[test]
+fn a_rule_file_the_agent_writes_itself_is_not_overwritten() {
+    let fixture = fixture();
+    let patch = fixture.patches.join("new-rules.patch");
+    std::fs::write(
+        &patch,
+        "diff --git a/AGENTS.md b/AGENTS.md\nnew file mode 100644\n--- /dev/null\n+++ b/AGENTS.md\n@@ -0,0 +1 @@\n+agent wrote this\n",
+    )
+    .unwrap();
+    let mut experiment =
+        isolation_experiment(&fixture, &["git", "apply", &patch.to_string_lossy()]);
+    experiment.conditions.retain(|name, _| name == "S");
+    experiment.oracles = vec![OracleRule {
+        prefix: "tests/".into(),
+        argv: argv(&["git", "grep", "-q", "agent wrote", "--", "AGENTS.md"]),
+    }];
+    let set = taskset::build(&experiment, None).unwrap();
+    let results = run_one_task(&fixture, &experiment, &set, &fixture.data);
+    assert_eq!(results[0].status, Status::Passed, "{results:?}");
+}
+
+/// A condition whose hooks only write down that, and with what, they were called.
+fn recording_condition() -> Condition {
+    let record = |key: &str, value: &str| {
+        argv(&[
+            "git",
+            "config",
+            "--file",
+            "{result_dir}/events",
+            "--add",
+            key,
+            value,
+        ])
+    };
+    Condition {
+        description: "learns".into(),
+        strip_static_rules: true,
+        reset: vec![
+            record("hook.event", "reset.{replicate}"),
+            record("hook.project", "{learning_project}"),
+        ],
+        learn: vec![
+            record("hook.event", "learn.{task_id}.{replicate}"),
+            record("hook.trial", "{trial_dir}"),
+        ],
+        ..Condition::default()
+    }
+}
+
+fn recorded(data: &Path, key: &str) -> Vec<String> {
+    let file = data.join("raw/hooks-C/events");
+    git(
+        data,
+        &[
+            "config",
+            "--file",
+            &file.to_string_lossy(),
+            "--get-all",
+            key,
+        ],
+    )
+    .unwrap()
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+#[test]
+fn a_learning_condition_resets_per_replicate_and_learns_from_train_tasks_only() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    experiment.conditions = BTreeMap::from([("C".to_owned(), recording_condition())]);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let summary = run::execute(&ctx, &set, &Filter::default(), None, &mut |_| {}).unwrap();
+    assert_eq!((summary.ran, summary.setup_errors), (4, 0));
+
+    let train: Vec<&str> = set
+        .tasks
+        .iter()
+        .filter(|task| task.split == Split::Train)
+        .map(|task| task.id.as_str())
+        .collect();
+    assert_eq!(train.len(), 1, "the fixture has one train task");
+    let train = train[0];
+    assert_eq!(
+        recorded(&fixture.data, "hook.event"),
+        [
+            "reset.1".to_owned(),
+            format!("learn.{train}.1"),
+            "reset.2".to_owned(),
+            format!("learn.{train}.2"),
+        ]
+    );
+    // Each replicate has a project of its own, and learn is told which trial to read.
+    let projects = recorded(&fixture.data, "hook.project");
+    assert!(projects[0].ends_with("C.r1") && projects[1].ends_with("C.r2"));
+    let trials = recorded(&fixture.data, "hook.trial");
+    assert!(trials[0].ends_with(&format!("{train}.C.r1")), "{trials:?}");
+    assert!(Path::new(&trials[0]).join("change.patch").exists());
+
+    // Running again repeats no hook.
+    run::execute(&ctx, &set, &Filter::default(), None, &mut |_| {}).unwrap();
+    assert_eq!(recorded(&fixture.data, "hook.event").len(), 4);
+}
+
+#[test]
+fn a_learn_step_that_failed_runs_again_when_the_run_resumes() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    let mut failing = recording_condition();
+    failing.learn = vec![argv(&["git", "show", "no-such-revision"])];
+    experiment.conditions = BTreeMap::from([("C".to_owned(), failing)]);
+    let set = taskset::build(&experiment, None).unwrap();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let ctx = context(&experiment, &fixture);
+    let err = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap_err();
+    assert!(err.to_string().contains("learn hook"), "{err}");
+    assert_eq!(run::read_results(&fixture.data).unwrap().len(), 1);
+
+    experiment.conditions = BTreeMap::from([("C".to_owned(), recording_condition())]);
+    let ctx = context(&experiment, &fixture);
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert_eq!((summary.ran, summary.skipped_done), (1, 1));
+    let events = recorded(&fixture.data, "hook.event");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0], "reset.1");
+    assert!(events[1].starts_with("learn."), "{events:?}");
+}
+
+#[test]
+fn the_note_about_leftover_processes_survives_a_locked_build_output() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    // The agent leaves a long-running program from its checkout behind.
+    experiment.agent = if cfg!(windows) {
+        argv(&[
+            "cmd.exe",
+            "/c",
+            r"copy %SystemRoot%\System32\PING.EXE left.exe >nul & start /b .\left.exe -n 60 127.0.0.1 >nul",
+        ])
+    } else {
+        argv(&[
+            "sh",
+            "-c",
+            "cp /bin/sleep left && { ./left 60 >/dev/null 2>&1 & }",
+        ])
+    };
+    experiment.oracles = vec![OracleRule {
+        prefix: "tests/".into(),
+        argv: argv(&["git", "show", "LNK1104"]),
+    }];
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let filter = Filter {
+        conditions: vec!["A".into()],
+        tasks: vec!["pr-2".into()],
+        replicates: vec![1],
+    };
+    run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    let results = run::read_results(&fixture.data).unwrap();
+    assert_eq!(results[0].status, Status::SetupError);
+    let note = results[0].note.as_deref().unwrap();
+    assert!(note.contains("stopped 1 process(es)"), "{note}");
+    assert!(note.contains("LNK1104"), "{note}");
 }

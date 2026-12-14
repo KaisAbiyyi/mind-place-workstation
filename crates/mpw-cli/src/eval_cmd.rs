@@ -1,14 +1,17 @@
 //! `mpw eval`: the evaluation harness (MPW-WP17).
 //!
 //! Only `run` starts an agent, and only when `--execute` names the experiment, so a stray
-//! command or a pasted line cannot spend model quota.
+//! command or a pasted line cannot spend model quota. `learn` is the hook `run` calls to distil
+//! lessons; it calls a model too, and refuses to without `--model`.
 
 use crate::args::{usage, Args};
 use crate::render::{line, output};
+use mpw_core::llm::{CliProvider, HeadlessCliLlmClient};
 use mpw_core::{MpwError, Result};
 use mpw_eval::config::{self, Experiment};
 use mpw_eval::contract_gaps;
 use mpw_eval::contracts::{self, Contracts};
+use mpw_eval::learning::{self, LearnRequest};
 use mpw_eval::report::{self, Inputs};
 use mpw_eval::run::{self, Filter};
 use mpw_eval::taskset::{self, Split, Task, TaskSet};
@@ -35,8 +38,18 @@ USAGE: mpw eval <COMMAND> --dir <data directory> [--json]
                                         (one per task, written by the owner); afterwards a
                                         changed, added or missing contract stops the run
 
-Everything except `run` is local and free. Conditions whose experiment entry names a
-`requires` work package are listed as blocked and never run.";
+HOOKS of a learning condition (no --dir; `run` calls them from experiment.json):
+
+  reset --baseline <mpw project> --project <dir>
+                                        make <dir> a fresh copy of the project with no lesson
+  learn --project <dir> --trial <raw/trial> --task <task> --model <id>
+        [--provider claude|codex|agy] [--promoter-tier planner]
+                                        CALLS A MODEL: distil lessons from a finished train
+                                        trial; they become rules in <dir> only with
+                                        --promoter-tier planner (held-out trials are refused)
+
+Everything except `run` and `learn` is local and free. Conditions whose experiment entry
+names a `requires` work package are listed as blocked and never run.";
 
 pub fn run(items: &[String]) -> Result<String> {
     let Some((command, rest)) = items.split_first() else {
@@ -48,6 +61,11 @@ pub fn run(items: &[String]) -> Result<String> {
     let mut args = Args::parse(rest)?;
     if args.help {
         return Ok(HELP.to_owned());
+    }
+    match command.as_str() {
+        "reset" => return reset(&mut args),
+        "learn" => return learn(&mut args),
+        _ => {}
     }
     let dir = PathBuf::from(args.require("dir")?);
     match command.as_str() {
@@ -118,6 +136,92 @@ fn context<'a>(
         mpw: mpw_binary(),
         contracts,
     }
+}
+
+fn reset(args: &mut Args) -> Result<String> {
+    let baseline = PathBuf::from(args.require("baseline")?);
+    let project = PathBuf::from(args.require("project")?);
+    let json = args.json;
+    args.positionals([])?;
+    learning::reset(&baseline, &project)?;
+    output(
+        json,
+        vec![format!(
+            "{} is a fresh copy of {}, with no lesson",
+            project.display(),
+            baseline.display()
+        )],
+        json!({ "project": project, "baseline": baseline }),
+    )
+}
+
+/// The distiller reads what an agent wrote, so it gets no settings of this machine and no
+/// tool that changes anything or reaches the network.
+const DISTILLER_ARGS: &[&str] = &[
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--disallowedTools",
+    "Bash",
+    "PowerShell",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Agent",
+    "Task",
+];
+
+fn learn(args: &mut Args) -> Result<String> {
+    let project = PathBuf::from(args.require("project")?);
+    let trial_dir = PathBuf::from(args.require("trial")?);
+    let task = args.require("task")?;
+    let model = args.require("model")?;
+    let provider = match args.take("provider") {
+        None => CliProvider::Claude,
+        Some(name) => {
+            CliProvider::parse(&name).ok_or_else(|| usage(format!("unknown provider '{name}'")))?
+        }
+    };
+    let promote = match args.take("promoter-tier").as_deref() {
+        None => false,
+        Some("planner") => true,
+        Some(other) => {
+            return Err(usage(format!(
+                "--promoter-tier takes only 'planner', got '{other}': only a planner-class \
+                 authority turns a lesson into a rule"
+            )))
+        }
+    };
+    let json = args.json;
+    args.positionals([])?;
+    let client = HeadlessCliLlmClient::new(provider)
+        .with_working_dir(&trial_dir)
+        .with_claude_args(DISTILLER_ARGS);
+    let lessons = learning::learn(
+        &client,
+        &LearnRequest {
+            project: &project,
+            trial_dir: &trial_dir,
+            task: &task,
+            model: &model,
+            promote,
+        },
+    )?;
+    output(
+        json,
+        vec![format!(
+            "distilled {} lesson candidate(s) from {}, {} added as rules; wrote {}",
+            lessons.candidates.len(),
+            line(&lessons.trial),
+            lessons.promoted.len(),
+            trial_dir.join(learning::LESSONS).display()
+        )],
+        serde_json::to_value(&lessons)
+            .map_err(|err| MpwError::ContractViolation(err.to_string()))?,
+    )
 }
 
 fn init(args: &mut Args, dir: &Path) -> Result<String> {
