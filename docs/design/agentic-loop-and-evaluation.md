@@ -97,7 +97,7 @@ Kondisi yang di-strip ikut dikunci di `meta.json`, jadi tidak bisa diubah di ten
 - `{learning_project}` = `<data>/projects/<kondisi>.r<ulangan>`: proyek MPW milik kondisi dan ulangan itu sendiri.
 - `reset` menyalin `mpw_project` (baseline, hanya dibaca) ke `{learning_project}`. Baseline yang sudah berisi lesson ditolak. Folder yang tidak dibuat `reset` tidak disentuh; salinan lama dipindah ke `<dir>.before-reset-<n>`, tidak dihapus. Proyek owner tidak pernah ditulis, sehingga lesson C tidak bocor ke B dan D.
 - `learn` membaca log oracle dan `change.patch` dari `raw/<trial>/`, memanggil distiller MPW (`mpw-core::distiller`), dan menulis `raw/<trial>/lessons.json`. Split dibaca dari hasil yang tercatat di `results.jsonl`: trial held-out ditolak. Distiller berjalan tanpa setting user, MCP, skill, atau tool yang menulis dan mengakses jaringan.
-- Lesson baru menjadi rule di salinan itu hanya dengan `--promoter-tier planner` (pernyataan owner bahwa promosi diizinkan). **Tanpa flag itu C mengompilasi rule yang sama dengan B.** Clause selalu baru (`R-LEARN-…`), dan role atau glob yang tidak dikenal compiler dibuang.
+- Lesson baru menjadi rule di salinan itu hanya dengan `--promoter-tier planner` (pernyataan owner bahwa promosi diizinkan). **Tanpa flag itu C mengompilasi rule yang sama dengan B.** Clause selalu baru (`R-LEARN-…`), dan role atau glob yang tidak dikenal compiler dibuang. Lesson dikenali dari judulnya, bukan dari clause lama yang disebut model, sehingga dua lesson berbeda tidak saling menolak.
 - Bila `learn` gagal (misalnya usage limit), run berhenti; perintah yang sama mengulang `learn` trial itu sebelum melanjutkan.
 - Token distiller dicatat di `lessons.json` dan **tidak** masuk hitungan token trial di laporan.
 

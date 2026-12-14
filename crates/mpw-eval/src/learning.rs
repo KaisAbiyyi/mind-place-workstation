@@ -7,17 +7,17 @@
 use crate::proc::git;
 use crate::run::read_results;
 use crate::taskset::Split;
+use crate::trial::total_tokens;
 use mpw_core::compiler::Role;
-use mpw_core::distiller::{
-    self, DistillInput, LessonCandidate, PromotionOptions, MAX_LESSON_CANDIDATES,
-};
-use mpw_core::llm::LlmClient;
+use mpw_core::distiller::{self, DistillInput, LessonCandidate, PromotionOptions};
+use mpw_core::llm::{LlmClient, LlmRequest, LlmResponse};
 use mpw_core::planner::AuthorTier;
 use mpw_core::record::{CnfRecord, Evidence, NodeKind};
-use mpw_core::{op_log, MpwError, Result, SqliteStore};
+use mpw_core::{op_log, MpwError, PortHealth, Result, SqliteStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 /// Marks a directory `reset` made, inside the part of `.mindplace` Git ignores. `reset` only
@@ -105,10 +105,22 @@ fn move_aside(dir: &Path) -> Result<PathBuf> {
     Ok(aside)
 }
 
+/// `path` in a form two paths can be compared in, whether or not it exists yet: the part that
+/// exists is resolved (links, short names, letter case), and Windows' `\\?\` prefix, which
+/// only a resolved path carries, is dropped.
 fn resolved(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_path_buf())
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = absolute
+        .ancestors()
+        .find_map(|dir| {
+            let real = dir.canonicalize().ok()?;
+            Some(real.join(absolute.strip_prefix(dir).ok()?))
+        })
+        .unwrap_or(absolute);
+    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC\\") => PathBuf::from(plain),
+        _ => real,
+    }
 }
 
 /// Makes `project` a fresh copy of `baseline`, which must hold no lesson.
@@ -185,6 +197,29 @@ pub struct Lessons {
     pub candidates: Vec<LessonCandidate>,
     /// Keys of the rules added to the project copy.
     pub promoted: Vec<String>,
+}
+
+/// Keeps the token count of the call `run_distill` makes, which its output leaves out.
+struct Metered<'a> {
+    inner: &'a dyn LlmClient,
+    tokens: Cell<Option<u64>>,
+}
+
+impl LlmClient for Metered<'_> {
+    fn adapter_name(&self) -> &'static str {
+        self.inner.adapter_name()
+    }
+
+    fn health(&self) -> Result<PortHealth> {
+        self.inner.health()
+    }
+
+    fn complete(&self, request: &LlmRequest) -> Result<LlmResponse> {
+        let response = self.inner.complete(request)?;
+        self.tokens
+            .set(response.usage.as_ref().and_then(total_tokens));
+        Ok(response)
+    }
 }
 
 /// At most `max` bytes, cut at a character boundary, keeping the start or the end.
@@ -323,7 +358,12 @@ fn promote(
     let mut records = Vec::new();
     let mut promoted = Vec::new();
     for candidate in candidates {
-        let lesson = sanitized(candidate);
+        let mut lesson = sanitized(candidate);
+        // The distiller keys a lesson by the clause the model names, so different lessons that
+        // name the same one would collide. None of them amends it here: the title tells them
+        // apart.
+        lesson.clause = None;
+        lesson.deterministic_key = distiller::deterministic_lesson_key(topic, None, &lesson.title);
         let id = lesson.deterministic_key.rsplit(':').next().unwrap_or("new");
         let record = distiller::promote_lesson_to_rule(
             &lesson,
@@ -399,7 +439,7 @@ pub fn learn(llm: &dyn LlmClient, request: &LearnRequest) -> Result<Lessons> {
     };
     let mut spans = Vec::new();
     let mut tests = String::new();
-    for index in 0..result.oracle.len().min(MAX_LESSON_CANDIDATES) {
+    for (index, run) in result.oracle.iter().enumerate() {
         let log = format!(
             "{}\n{}",
             read(&format!("oracle-{index}.out")),
@@ -407,8 +447,11 @@ pub fn learn(llm: &dyn LlmClient, request: &LearnRequest) -> Result<Lessons> {
         );
         let failed = failures(&log);
         spans.extend(evidence(&trial, "oracle", index as i64, &log, &failed));
-        tests.push_str(&failed);
-        tests.push('\n');
+        // Only the end of this is shown: a passing suite must not push a failing one out.
+        if result.passed || !run.passed() {
+            tests.push_str(&failed);
+            tests.push('\n');
+        }
     }
     let patch = read("change.patch");
     spans.extend(evidence(&trial, "change.patch", 0, &patch, &patch));
@@ -433,8 +476,12 @@ pub fn learn(llm: &dyn LlmClient, request: &LearnRequest) -> Result<Lessons> {
             cut(&patch, PATCH_BYTES, false),
             cut(&tests, LOG_BYTES, true),
         );
+        let metered = Metered {
+            inner: llm,
+            tokens: Cell::new(None),
+        };
         let distilled = distiller::run_distill(
-            llm,
+            &metered,
             &DistillInput {
                 topic: node.project.clone(),
                 task_key: request.task.to_owned(),
@@ -445,6 +492,7 @@ pub fn learn(llm: &dyn LlmClient, request: &LearnRequest) -> Result<Lessons> {
                 model_override: Some(request.model.to_owned()),
             },
         )?;
+        lessons.total_tokens = metered.tokens.get();
         lessons.model = distilled.model;
         lessons.candidates = distilled.candidates;
         if request.promote {
@@ -486,6 +534,47 @@ mod tests {
         let picked = failures(&log);
         assert!(picked.starts_with("test a ... FAILED"), "{picked}");
         assert!(picked.contains("right: 2"));
+    }
+
+    #[test]
+    fn a_project_inside_the_baseline_is_refused_before_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let baseline = dir.path().join("project");
+        std::fs::create_dir_all(baseline.join(".mindplace/log")).unwrap();
+        let nested = baseline.join("data/copy");
+        let err = reset(&baseline, &nested).unwrap_err();
+        assert!(err.to_string().contains("apart from the baseline"), "{err}");
+        assert!(!nested.exists());
+        assert_eq!(resolved(&nested), resolved(&baseline).join("data/copy"));
+    }
+
+    #[test]
+    fn different_lessons_that_name_the_same_clause_are_both_kept() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".mindplace/log")).unwrap();
+        // What the distiller returns: the key comes from the clause, not from the title.
+        let candidate = |title: &str| LessonCandidate {
+            deterministic_key: distiller::deterministic_lesson_key("demo", Some("R-002"), title),
+            clause: Some("R-002".into()),
+            title: title.into(),
+            rule_summary: "keep it".into(),
+            rationale: "because".into(),
+            roles: Vec::new(),
+            kinds: Vec::new(),
+            paths: Vec::new(),
+            evidence: evidence("t", "change.patch", 0, "diff", "diff")
+                .into_iter()
+                .collect(),
+        };
+        let add = |trial: &str, title: &str| {
+            promote(project.path(), "demo", trial, &[candidate(title)])
+                .unwrap()
+                .len()
+        };
+        assert_eq!(add("pr-1.C.r1", "Run the formatter"), 1);
+        assert_eq!(add("pr-2.C.r1", "Check the exit code"), 1);
+        // The same lesson learned twice is still one rule.
+        assert_eq!(add("pr-3.C.r1", "Run the formatter"), 0);
     }
 
     #[test]

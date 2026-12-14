@@ -322,6 +322,7 @@ fn template_condition_c_learns_from_train_tasks_in_its_own_copy_of_the_project()
         1,
         "{lessons}"
     );
+    assert_eq!(lessons["total_tokens"], 7, "{lessons}");
     assert!(!trial(of("C", "held_out")).join("lessons.json").exists());
 
     // The lesson is in C's copy only, under a clause of its own and without the bad role.
