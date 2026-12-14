@@ -34,6 +34,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_BIND: &str = "127.0.0.1:7474";
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
+/// One evaluation contract (64 KiB) once it is wrapped in JSON.
+const MAX_CONTRACT_BODY_BYTES: usize = 256 * 1024;
+/// Every contract of an experiment at once.
+const MAX_IMPORT_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -179,8 +183,11 @@ impl Server {
                     .unwrap_or_else(|| config.project.join(".mindplace").join("eval"));
                 let root = std::path::absolute(root)
                     .map_err(|err| MpwError::InvalidInput(format!("eval root: {err}")))?;
+                let project = std::path::absolute(&config.project)
+                    .map_err(|err| MpwError::InvalidInput(format!("project: {err}")))?;
                 Some(Arc::new(EvalService::new(
                     root,
+                    project,
                     cli.to_string_lossy().into_owned(),
                 )))
             }
@@ -333,7 +340,7 @@ fn read_request(stream: &mut RequestIo) -> std::io::Result<Parsed> {
                     return Ok(Parsed::Bad(400, "invalid content length"));
                 }
                 length = value.parse::<usize>().ok();
-                if length.is_none_or(|bytes| bytes > MAX_BODY_BYTES) {
+                if length.is_none_or(|bytes| bytes > body_limit(&request.path)) {
                     return Ok(Parsed::Bad(413, "request body too large"));
                 }
                 continue;
@@ -355,6 +362,15 @@ fn read_request(stream: &mut RequestIo) -> std::io::Result<Parsed> {
         return Ok(Parsed::Bad(400, "incomplete request body"));
     }
     Ok(Parsed::Ok(request))
+}
+
+/// The largest body a path takes.
+fn body_limit(path: &str) -> usize {
+    match path {
+        "/v1/operator/eval/contracts/save" => MAX_CONTRACT_BODY_BYTES,
+        "/v1/operator/eval/contracts/import" => MAX_IMPORT_BODY_BYTES,
+        _ => MAX_BODY_BYTES,
+    }
 }
 
 /// `127.0.0.1`, `localhost` or `[::1]`, with this server's port or none.
@@ -496,7 +512,11 @@ fn operator(
         } else {
             &[]
         };
-        return match eval_api::route(service, &request.method, route, &request.query, body) {
+        let outcome = eval_api::route(service, &request.method, route, &request.query, body);
+        // Reading a repository can take longer than the connection deadline, and the work is
+        // already done: the answer gets a deadline of its own.
+        stream.deadline = Instant::now() + IO_TIMEOUT;
+        return match outcome {
             Ok(value) => respond(
                 stream,
                 200,
@@ -861,7 +881,8 @@ fn respond(
     stream.flush()
 }
 
-/// `mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--allow-origin <origin>]`
+/// `mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
+/// [--allow-origin <origin>]`. Without `--eval-root`, `MPW_EVAL_ROOT` names it.
 pub fn serve_command<I, S>(args: I) -> Result<std::convert::Infallible>
 where
     I: IntoIterator<Item = S>,
@@ -891,13 +912,18 @@ where
             other => {
                 return Err(MpwError::InvalidInput(format!(
                     "unknown option '{other}'; usage: mpw-daemon serve --project <dir> \
-                     [--bind <addr>] [--ui <dir>] [--allow-origin <origin>]"
+                     [--bind <addr>] [--ui <dir>] [--eval-root <dir>] [--allow-origin <origin>]"
                 )))
             }
         }
     }
     config.project =
         project.ok_or_else(|| MpwError::InvalidInput("--project <dir> is required".into()))?;
+    if config.eval_root.is_none() {
+        config.eval_root = std::env::var_os("MPW_EVAL_ROOT")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+    }
     let binary = std::env::current_exe().map_err(crate::runtime::unavailable)?;
     let sibling = binary.with_file_name(format!("mpw{}", std::env::consts::EXE_SUFFIX));
     let cli = if sibling.is_file() {

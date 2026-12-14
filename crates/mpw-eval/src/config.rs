@@ -277,16 +277,29 @@ impl Experiment {
         }
     }
 
+    /// The experiment in `dir`, ready to run.
     pub fn load(dir: &Path) -> Result<Self> {
+        let experiment = Self::read(dir)?;
+        experiment.validate()?;
+        Ok(experiment)
+    }
+
+    /// As [`load`](Self::load), but the model and effort may still be empty: a file `mpw eval
+    /// init` or the operator wrote and has not finished.
+    pub fn load_draft(dir: &Path) -> Result<Self> {
+        let experiment = Self::read(dir)?;
+        experiment.validate_draft()?;
+        Ok(experiment)
+    }
+
+    fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(FILE);
         let text = std::fs::read_to_string(&path).map_err(|err| {
             MpwError::InvalidInput(format!("cannot read {}: {err}", path.display()))
         })?;
         // Windows editors often save a byte-order mark, which JSON parsers reject.
-        let experiment: Self = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|err| MpwError::InvalidInput(format!("{}: {err}", path.display())))?;
-        experiment.validate()?;
-        Ok(experiment)
+        serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|err| MpwError::InvalidInput(format!("{}: {err}", path.display())))
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -301,6 +314,18 @@ impl Experiment {
     /// Checks that the run is fully specified. Model and effort are required because every
     /// result must have been produced under the same, known setting.
     pub fn validate(&self) -> Result<()> {
+        self.validate_draft()?;
+        if self.model.trim().is_empty() || self.effort.trim().is_empty() {
+            return Err(MpwError::InvalidInput(
+                "model and effort must be set: they are locked for the whole run".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Everything [`validate`](Self::validate) checks except that the model and effort are
+    /// chosen: what a file must satisfy to be saved and worked on.
+    pub fn validate_draft(&self) -> Result<()> {
         let bad = |message: String| Err(MpwError::InvalidInput(message));
         if self.schema != SCHEMA {
             return bad(format!("experiment schema {} is not {SCHEMA}", self.schema));
@@ -312,9 +337,6 @@ impl Experiment {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
             return bad("name must be letters, digits, '-' or '_'".into());
-        }
-        if self.model.trim().is_empty() || self.effort.trim().is_empty() {
-            return bad("model and effort must be set: they are locked for the whole run".into());
         }
         if self.agent.is_empty() {
             return bad("agent command is empty".into());

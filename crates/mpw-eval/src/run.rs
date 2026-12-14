@@ -104,6 +104,41 @@ fn scratch_dir() -> Result<std::path::PathBuf> {
     Ok(dir)
 }
 
+/// Refuses a setup that differs from the one `meta.json` recorded. It runs no command, so a
+/// caller can ask before it starts anything.
+pub fn check_setup(
+    experiment: &Experiment,
+    dir: &Path,
+    contracts: Option<&Contracts>,
+) -> Result<()> {
+    match Meta::load(dir)? {
+        Some(recorded) => same_setup(&recorded, experiment, contracts),
+        None => Ok(()),
+    }
+}
+
+fn same_setup(
+    recorded: &Meta,
+    experiment: &Experiment,
+    contracts: Option<&Contracts>,
+) -> Result<()> {
+    if recorded.lock_hash != experiment.lock_hash() {
+        return Err(MpwError::InvalidInput(format!(
+            "this run started with model '{}' and effort '{}' and a different locked setup; \
+             start a new data directory instead of changing it midway",
+            recorded.model, recorded.effort
+        )));
+    }
+    if recorded.contracts_sha256 != contracts.map(Contracts::hash) {
+        return Err(MpwError::InvalidInput(
+            "the interface contracts differ from the ones this run started with; start a new \
+             data directory instead of changing them midway"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Confirms a run continues under the setting it started with, and records it on the first run.
 pub fn lock(
     experiment: &Experiment,
@@ -127,20 +162,7 @@ pub fn lock(
         wanted.save(dir)?;
         return Ok(wanted);
     };
-    if recorded.lock_hash != wanted.lock_hash {
-        return Err(MpwError::InvalidInput(format!(
-            "this run started with model '{}' and effort '{}' and a different locked setup; \
-             start a new data directory instead of changing it midway",
-            recorded.model, recorded.effort
-        )));
-    }
-    if recorded.contracts_sha256 != wanted.contracts_sha256 {
-        return Err(MpwError::InvalidInput(
-            "the interface contracts differ from the ones this run started with; start a new \
-             data directory instead of changing them midway"
-                .into(),
-        ));
-    }
+    same_setup(&recorded, experiment, contracts)?;
     if recorded.cli_versions != wanted.cli_versions {
         return Err(MpwError::InvalidInput(format!(
             "the agent CLI changed since the run started (was {:?}, now {:?}); results from \
@@ -304,7 +326,12 @@ pub struct Summary {
     /// Why the run stopped before the plan was done (a usage limit, refused credentials), with
     /// the reset time when the provider gave one.
     pub stopped: Option<String>,
+    /// The run stopped early because its cancel flag was set.
+    pub cancelled: bool,
 }
+
+const CANCELLED: &str =
+    "cancelled: the trial in progress finished; run the same command again to resume";
 
 /// Runs the planned trials that are neither done nor blocked, up to `max_trials`.
 pub fn execute(
@@ -324,8 +351,10 @@ pub fn execute(
     )
 }
 
-/// As [`execute`], but stops before the next trial once `cancel` is set. A trial that is already
-/// running finishes first, so the data stays whole; a later run resumes from what is recorded.
+/// As [`execute`], but stops before the next step that calls a model once `cancel` is set: the
+/// next trial, or a learn step. A trial that is already running finishes first, so the data
+/// stays whole; a later run resumes from what is recorded, and runs a learn step that was left
+/// out.
 pub fn execute_cancellable(
     context: &Context,
     set: &TaskSet,
@@ -348,21 +377,24 @@ pub fn execute_cancellable(
     for item in &planned {
         if item.done {
             summary.skipped_done += 1;
-            relearn(context, set, item, progress)?;
+            if let Some(task) = unlearned(context, set, item) {
+                if cancel.load(Ordering::SeqCst) {
+                    stop_cancelled(&mut summary);
+                    break;
+                }
+                relearn(context, task, &item.key, progress)?;
+            }
             continue;
         }
         if item.blocked.is_some() {
             summary.blocked += 1;
             continue;
         }
-        if cancel.load(Ordering::SeqCst) {
-            summary.stopped = Some(
-                "cancelled: the trial in progress finished; run the same command again to resume"
-                    .to_owned(),
-            );
+        if max_trials.is_some_and(|max| summary.ran >= max) {
             break;
         }
-        if max_trials.is_some_and(|max| summary.ran >= max) {
+        if cancel.load(Ordering::SeqCst) {
+            stop_cancelled(&mut summary);
             break;
         }
         let task = set
@@ -411,12 +443,22 @@ pub fn execute_cancellable(
             }
             continue;
         }
+        progress(&format!("{} -> {:?}", item.key.id(), result.status));
         if task.split == Split::Train && !condition.learn.is_empty() {
+            // Cancelled while the trial ran: its learn step waits for the next run.
+            if cancel.load(Ordering::SeqCst) {
+                stop_cancelled(&mut summary);
+                break;
+            }
             learn(context, task, &item.key, condition)?;
         }
-        progress(&format!("{} -> {:?}", item.key.id(), result.status));
     }
     Ok(summary)
+}
+
+fn stop_cancelled(summary: &mut Summary) {
+    summary.cancelled = true;
+    summary.stopped = Some(CANCELLED.to_owned());
 }
 
 /// Present in a trial's raw directory once its learn step finished.
@@ -431,31 +473,34 @@ fn learn(context: &Context, task: &Task, key: &TrialKey, condition: &Condition) 
         .map_err(|err| MpwError::Unavailable(format!("write {LEARNED} marker: {err}")))
 }
 
-/// A trial is recorded before its learn step runs, so a learn step that failed (a usage limit,
-/// a crash) would be lost when the run resumes. It is run again here, in plan order, before
-/// any later trial.
-fn relearn(
-    context: &Context,
-    set: &TaskSet,
-    item: &Planned,
-    progress: &mut dyn FnMut(&str),
-) -> Result<()> {
+/// The task of a finished train trial whose learn step has not finished. A trial is recorded
+/// before its learn step runs, so a learn step that failed (a usage limit, a crash) or was
+/// cancelled would be lost when the run resumes.
+fn unlearned<'a>(context: &Context, set: &'a TaskSet, item: &Planned) -> Option<&'a Task> {
     if item.split != Split::Train || item.blocked.is_some() {
-        return Ok(());
+        return None;
     }
     let condition = &context.experiment.conditions[&item.key.condition];
     let raw = context.raw_dir(&item.key);
     if condition.learn.is_empty() || !raw.is_dir() || raw.join(LEARNED).exists() {
-        return Ok(());
+        return None;
     }
-    let Some(task) = set.tasks.iter().find(|task| task.id == item.key.task) else {
-        return Ok(());
-    };
+    set.tasks.iter().find(|task| task.id == item.key.task)
+}
+
+/// Runs a learn step left unfinished, in plan order, before any later trial.
+fn relearn(
+    context: &Context,
+    task: &Task,
+    key: &TrialKey,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
     progress(&format!(
         "running the unfinished learn step of {}",
-        item.key.id()
+        key.id()
     ));
-    learn(context, task, &item.key, condition)
+    let condition = &context.experiment.conditions[&key.condition];
+    learn(context, task, key, condition)
 }
 
 #[cfg(test)]

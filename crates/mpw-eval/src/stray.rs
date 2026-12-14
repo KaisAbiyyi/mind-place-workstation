@@ -105,15 +105,8 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    /// Serializes copy-and-spawn across test threads. Another thread forking while this copy is
-    /// still open for writing makes `exec` fail with `ETXTBSY` ("Text file busy") on Linux.
-    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// A copy of a long-running system program inside `dir`, so its executable lies there.
     fn spawn_copy(dir: &Path) -> std::process::Child {
-        let _guard = SPAWN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         #[cfg(windows)]
         let (source, name, args) = (
             std::path::PathBuf::from(std::env::var("SystemRoot").unwrap())
@@ -129,12 +122,24 @@ mod tests {
         );
         let copy = dir.join(name);
         std::fs::copy(&source, &copy).unwrap();
-        Command::new(&copy)
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        // Another test thread that forks while the copy is still open for writing holds that
+        // handle until it execs, so `exec` of the copy can fail with `ETXTBSY` on Linux. The
+        // window is short: try again.
+        for _ in 0..50 {
+            match Command::new(&copy)
+                .args(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => return child,
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("start {}: {err}", copy.display()),
+            }
+        }
+        panic!("{} stayed busy", copy.display())
     }
 
     #[test]
