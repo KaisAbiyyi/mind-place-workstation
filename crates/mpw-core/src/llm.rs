@@ -168,6 +168,7 @@ pub struct HeadlessCliLlmClient {
     default_model: Option<String>,
     executable: Option<PathBuf>,
     working_dir: Option<PathBuf>,
+    extra_args: Vec<String>,
 }
 
 impl HeadlessCliLlmClient {
@@ -177,7 +178,15 @@ impl HeadlessCliLlmClient {
             default_model: None,
             executable: None,
             working_dir: None,
+            extra_args: Vec::new(),
         }
+    }
+
+    /// Flags appended to every Claude Code call, for a caller that needs it isolated from the
+    /// machine's settings or kept from some tools. Ignored by the other providers.
+    pub fn with_claude_args(mut self, args: &[&str]) -> Self {
+        self.extra_args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -273,6 +282,7 @@ impl LlmClient for HeadlessCliLlmClient {
                         .map_err(|err| MpwError::InvalidInput(format!("invalid schema: {err}")))?;
                     command.args(["--json-schema", &encoded]);
                 }
+                command.args(&self.extra_args);
             }
             CliProvider::Codex => {
                 command.args(["exec", "--json", "--sandbox", "read-only"]);

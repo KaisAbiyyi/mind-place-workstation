@@ -3,7 +3,7 @@
 //! Results are appended to `results.jsonl` one line per finished trial, so a run can stop at
 //! any point and continue later without repeating or losing a trial.
 
-use crate::config::Experiment;
+use crate::config::{Condition, Experiment};
 use crate::contracts::Contracts;
 use crate::proc::{self, Job};
 use crate::taskset::{Split, Task, TaskSet};
@@ -327,6 +327,7 @@ pub fn execute(
     for item in &planned {
         if item.done {
             summary.skipped_done += 1;
+            relearn(context, set, item, progress)?;
             continue;
         }
         if item.blocked.is_some() {
@@ -345,7 +346,7 @@ pub fn execute(
         let condition = &experiment.conditions[name];
         let marker = (name.clone(), item.key.replicate);
         if !reset.contains(&marker) {
-            run_hooks(context, task, name, &condition.reset, "reset")?;
+            run_hooks(context, task, &item.key, &condition.reset, "reset")?;
             reset.insert(marker);
         }
         progress(&format!("running {}", item.key.id()));
@@ -383,11 +384,50 @@ pub fn execute(
             continue;
         }
         if task.split == Split::Train && !condition.learn.is_empty() {
-            run_hooks(context, task, name, &condition.learn, "learn")?;
+            learn(context, task, &item.key, condition)?;
         }
         progress(&format!("{} -> {:?}", item.key.id(), result.status));
     }
     Ok(summary)
+}
+
+/// Present in a trial's raw directory once its learn step finished.
+const LEARNED: &str = "learned";
+
+/// Runs the learn hooks of one trial and remembers that they finished.
+fn learn(context: &Context, task: &Task, key: &TrialKey, condition: &Condition) -> Result<()> {
+    run_hooks(context, task, key, &condition.learn, "learn")?;
+    let raw = context.raw_dir(key);
+    std::fs::create_dir_all(&raw)
+        .and_then(|()| std::fs::write(raw.join(LEARNED), ""))
+        .map_err(|err| MpwError::Unavailable(format!("write {LEARNED} marker: {err}")))
+}
+
+/// A trial is recorded before its learn step runs, so a learn step that failed (a usage limit,
+/// a crash) would be lost when the run resumes. It is run again here, in plan order, before
+/// any later trial.
+fn relearn(
+    context: &Context,
+    set: &TaskSet,
+    item: &Planned,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    if item.split != Split::Train || item.blocked.is_some() {
+        return Ok(());
+    }
+    let condition = &context.experiment.conditions[&item.key.condition];
+    let raw = context.raw_dir(&item.key);
+    if condition.learn.is_empty() || !raw.is_dir() || raw.join(LEARNED).exists() {
+        return Ok(());
+    }
+    let Some(task) = set.tasks.iter().find(|task| task.id == item.key.task) else {
+        return Ok(());
+    };
+    progress(&format!(
+        "running the unfinished learn step of {}",
+        item.key.id()
+    ));
+    learn(context, task, &item.key, condition)
 }
 
 #[cfg(test)]

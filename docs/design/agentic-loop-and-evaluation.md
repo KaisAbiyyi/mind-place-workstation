@@ -62,6 +62,8 @@ mpw eval validate --dir <data>                    # replay tanpa agent: test har
 mpw eval plan     --dir <data>                    # daftar trial: selesai, akan jalan, terblokir
 mpw eval run      --dir <data> --execute <nama>   # JALANKAN AGENT; bisa dilanjut, --max-trials membatasi
 mpw eval report   --dir <data> [--baseline A]     # tulis report.md dan summary.json dari data mentah
+mpw eval reset    --baseline <proyek> --project <dir>   # hook C: salinan proyek MPW tanpa lesson
+mpw eval learn    --project <dir> --trial <raw/trial> --task <task> --model <id>   # hook C: MEMANGGIL MODEL
 ```
 
 `run` menolak berjalan kecuali `--execute` diisi nama eksperimen yang diketik ulang. Sebelum trial pertama, model, effort, perintah agent, jumlah ulangan, dan seed split dikunci (`meta.json`) bersama keluaran `--version` tiap CLI; melanjutkan run dengan pengaturan atau versi CLI berbeda ditolak.
@@ -76,7 +78,34 @@ mpw eval report   --dir <data> [--baseline A]     # tulis report.md dan summary.
 
 ### Kondisi dan urutan
 
-Kondisi didefinisikan di `experiment.json` sebagai daftar perintah (`prepare` di worktree sebelum agent, `reset` di awal tiap ulangan, `learn` setelah trial **train**, tidak pernah setelah held-out). Kondisi A memakai file aturan statis yang sudah ada di repo; B dan D memakai `mpw context compile` (D dengan budget sangat besar); C butuh hook `learn` dan `reset` yang diisi owner (model mana yang menyaring lesson lewat `mpw loop distill`, dan cara memulai ulangan tanpa lesson) sehingga template mengirimkannya terblokir, bukan menebak. Kondisi dengan `requires` atau placeholder yang belum terisi dicatat sebagai terblokir di laporan; tidak pernah ditulis sebagai hasil.
+Kondisi didefinisikan di `experiment.json` sebagai daftar perintah (`prepare` di worktree sebelum agent, `reset` di awal tiap ulangan, `learn` setelah trial **train**, tidak pernah setelah held-out). Kondisi A memakai file aturan statis yang sudah ada di repo; B dan D memakai `mpw context compile` (D dengan budget sangat besar); C sama dengan B ditambah lesson. Template mengirimkan C terblokir: model penyaring dan wewenang promosi lesson adalah keputusan owner. Kondisi dengan `requires` atau placeholder yang belum terisi dicatat sebagai terblokir di laporan; tidak pernah ditulis sebagai hasil.
+
+#### Isolasi file aturan statis
+
+`strip_static_rules` (per kondisi; template: `false` untuk A, `true` untuk B, C, D; tidak ada = `false`, jadi `experiment.json` lama tidak berubah) membuat kompilasi MPW **menggantikan** aturan statis, bukan menumpuk di atasnya.
+
+1. Sebelum `prepare`, harness menghapus `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` (di kedalaman mana pun) dan `.claude/rules/` yang dilacak Git, hanya di worktree trial.
+2. `context_sha256` mencakup berkas hasil `prepare` dan daftar path yang dihapus.
+3. Berkas yang dihapus ditandai `skip-worktree`, jadi agent berada di commit yang sama dengan kondisi lain dan tidak melihatnya sebagai berkas terhapus.
+4. `change.patch` (semua kondisi) tidak lagi memuat berkas hasil `prepare` yang tidak diubah agent.
+5. Sebelum oracle, berkas yang dihapus dikembalikan dari commit induk, kecuali yang ditulis agent sendiri, sehingga test melihat repo yang sama di semua kondisi.
+
+Kondisi yang di-strip ikut dikunci di `meta.json`, jadi tidak bisa diubah di tengah run. Batasan: agent masih bisa membaca berkas lama dari riwayat Git bila ia mencarinya, dan Claude Code juga memuat `CLAUDE.md` dari folder **induk** work directory, jadi beri `--work` di luar folder home.
+
+#### Hook kondisi C
+
+- `{learning_project}` = `<data>/projects/<kondisi>.r<ulangan>`: proyek MPW milik kondisi dan ulangan itu sendiri.
+- `reset` menyalin `mpw_project` (baseline, hanya dibaca) ke `{learning_project}`. Baseline yang sudah berisi lesson ditolak. Folder yang tidak dibuat `reset` tidak disentuh; salinan lama dipindah ke `<dir>.before-reset-<n>`, tidak dihapus. Proyek owner tidak pernah ditulis, sehingga lesson C tidak bocor ke B dan D.
+- `learn` membaca log oracle dan `change.patch` dari `raw/<trial>/`, memanggil distiller MPW (`mpw-core::distiller`), dan menulis `raw/<trial>/lessons.json`. Split dibaca dari hasil yang tercatat di `results.jsonl`: trial held-out ditolak. Distiller berjalan tanpa setting user, MCP, skill, atau tool yang menulis dan mengakses jaringan.
+- Lesson baru menjadi rule di salinan itu hanya dengan `--promoter-tier planner` (pernyataan owner bahwa promosi diizinkan). **Tanpa flag itu C mengompilasi rule yang sama dengan B.** Clause selalu baru (`R-LEARN-…`), dan role atau glob yang tidak dikenal compiler dibuang. Lesson dikenali dari judulnya, bukan dari clause lama yang disebut model, sehingga dua lesson berbeda tidak saling menolak.
+- Bila `learn` gagal (misalnya usage limit), run berhenti; perintah yang sama mengulang `learn` trial itu sebelum melanjutkan.
+- Token distiller dicatat di `lessons.json` dan **tidak** masuk hitungan token trial di laporan.
+
+Untuk mengaktifkan C: hapus `requires`, pilih `--model` di `learn`, tambahkan `"--promoter-tier", "planner"`.
+
+#### Preset isolasi agent
+
+Template menjalankan Claude Code dengan `--setting-sources project,local`, `--strict-mcp-config`, `--disable-slash-commands`, `--disallowedTools` untuk `gh` dan `git push`, serta `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` di `env`, sehingga setting, memory, MCP, dan skill milik mesin bukan variabel. `experiment.json` yang sudah ada tidak diubah.
 
 Urutan: ulangan demi ulangan, train sebelum held-out, task paling lama dulu, dengan urutan kondisi berputar antar task supaya tidak ada kondisi yang selalu pertama. Prompt identik di semua kondisi; hanya berkas konteks di worktree yang berbeda (hash prompt dan konteks dicatat per trial).
 
@@ -90,7 +119,7 @@ Urutan: ulangan demi ulangan, train sebelum held-out, task paling lama dulu, den
 - **Proses sisa agent dihentikan; perubahan agent disimpan.** Setelah agent selesai (dan sebelum checkout dihapus), proses yang executable-nya berada di dalam checkout trial itu (binary tes, daemon) dihentikan dan dicatat di `note`; proses lain tidak disentuh. Proses seperti itu sebelumnya mengunci file build sehingga oracle gagal dengan `LNK1104` (pilot 2, pr-39). Perubahan agent disimpan utuh di `raw/<trial>/change.patch` agar hasil bisa diperiksa ulang. Oracle yang tetap gagal dengan `LNK1104` dicatat `setup_error`, bukan `failed`.
 - **Timeout menghentikan seluruh pohon proses.** Saat batas waktu habis, harness menghentikan perintah beserta semua proses yang dijalankannya (Windows: `taskkill /T /F`; Unix: process group sendiri). Sebelumnya hanya pembungkusnya yang mati (`npm.cmd` → `cmd.exe`), sehingga `node` tetap jalan sebagai yatim, memegang file, dan log oracle kosong (pilot 2 Haiku, pr-44).
 - **Skor parsial (pilot 2).** Lulus/gagal per trial terlalu kasar untuk task besar: satu tes gagal dari delapan puluh tetap `failed`. `validate` kini mencatat *target* tiap task, yaitu tes tersembunyi yang gagal di parent commit dan lolos di merge commit (dibaca dari output test harness Rust dan Node), ke `taskset.json`. Setiap trial mencatat `targets_passed`/`targets_total`, dan laporan menampilkan rata-rata skor parsial per kondisi serta perbandingan berpasangannya (Wilcoxon, bootstrap). Tes yang sudah lolos sebelum PR tidak dihitung. Hasil lama tanpa skor diisi dari log `raw/` saat `report`, tanpa menulis ulang `results.jsonl`. Pass rate tetap metrik utama yang dicatat.
-- **Cek kelengkapan kontrak.** `mpw eval check-contracts` mendaftar nama yang dipakai tes tersembunyi, belum ada di repo pada parent commit, dan muncul di file non-tes PR itu, tetapi tidak disebut di kontrak (identifier kode, `--flag`, dan key satu kata dalam string; komentar, copy UI, dan regex diabaikan). Ini heuristik: nama metode yang kebetulan sudah ada di base (misalnya `valid`) tidak terdeteksi, dan reviewer memutuskan apa yang ditambahkan.
+- **Cek kelengkapan kontrak.** `mpw eval check-contracts` mendaftar nama yang dipakai tes tersembunyi, belum ada di repo pada parent commit, dan muncul di file non-tes PR itu, tetapi tidak disebut di kontrak (identifier kode, `--flag`, dan key satu kata dalam string; komentar, copy UI, dan regex diabaikan). Item publik yang **baru dideklarasikan** PR (`pub fn`, `pub struct`, `export function`, …) juga diminta walau namanya sudah ada di base. Ini heuristik: field struct dan varian enum baru tidak dipindai, dan reviewer memutuskan apa yang ditambahkan.
 - **Kontrak antarmuka (opsional, keputusan owner 2026-12-10).** File `contracts/<task>.md` di folder data berisi nama modul/file/signature/perintah yang dipakai test tersembunyi, tanpa assertion atau petunjuk implementasi. Kontrak ditinjau owner lalu dibekukan dengan `mpw eval freeze`, yang menulis `contracts.lock.json` (SHA-256 per file). Setelah itu `plan`/`run`/`report` menolak kontrak yang berubah, hilang, atau ditambah; kontrak yang belum dibekukan juga ditolak. Teks kontrak ditambahkan ke prompt di bawah judul `# Interface contract`; hash gabungan dicatat di `meta.json` (`contracts_sha256`) dan hash per task di setiap hasil trial (`contract_sha256`). Task tanpa kontrak tidak dijalankan bila set kontrak ada. `eval build` hanya menulis `taskset.json`, jadi tidak menyentuh kontrak.
 
 Temuan pilot pertama dan proposal metodologi (DRAFT): [eval-pilot-1-findings.md](eval-pilot-1-findings.md).

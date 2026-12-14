@@ -1,6 +1,6 @@
 # Pilot eval 1: temuan dan proposal (DRAFT)
 
-> **Status: DRAFT.** Bagian proposal (§3, §4) adalah keputusan metodologi milik owner / planner (Opus-tier, `AGENTS.md` §2). Dokumen ini ditulis oleh implementor dan belum diadopsi. Kode untuk §3 dan §4 sengaja **belum** diimplementasikan.
+> **Status:** §3 **diadopsi** (keputusan owner 2026-12-10, masuk lewat PR #48). §4 masih **DRAFT**: keputusan metodologi milik owner / planner (Opus-tier, `AGENTS.md` §2), belum diadopsi.
 
 Kembali ke [Agentic loop dan evaluasi](agentic-loop-and-evaluation.md) · WP: [MPW-WP17](../work-packages/MPW-WP17.md) (#17).
 
@@ -31,6 +31,8 @@ Bukti:
 Jadi yang diukur di pr-39 (selain 429) dan pr-45 adalah "apakah agent menebak nama route / opsi / modul yang sama dengan owner", bukan "apakah fitur bekerja".
 
 ## 3. Proposal: soal task vs antarmuka yang diuji (temuan 3)
+
+**Diadopsi via PR #48** dalam bentuk Opsi 1 varian manual: kontrak antarmuka per task di `contracts/<task>.md`, ditinjau owner, dibekukan dengan `mpw eval freeze`, dan ditambahkan ke prompt semua kondisi (lihat [Data mentah](agentic-loop-and-evaluation.md#data-mentah)). Penanda `statement_kind` dari Opsi 3 tidak dibuat. Teks di bawah adalah proposal asli.
 
 Masalah: soal = judul + body commit (`taskset::statement`), sedangkan oracle menuntut nama persis. Dari `raw/validate-*/before-*` di pilot, **kesepuluh task** gagal di commit induk karena antarmuka yang belum ada, bukan karena perilaku yang salah:
 
@@ -97,7 +99,7 @@ Opsi c untuk pilot ulang berikutnya (A saja, setelah §3 diputuskan), sambil men
 
 ## 5. Keputusan owner sebelum pilot diulang
 
-1. Cara membuat soal: Opsi 1 / 2 / 3 (§3), dan siapa menulis kontrak antarmuka bila manual.
+1. ~~Cara membuat soal (§3).~~ Diputuskan: kontrak antarmuka manual, dibekukan (PR #48).
 2. `mpw_project` untuk B/D: Opsi a / b / c (§4).
 3. Ukuran pilot: jumlah task, kondisi, ulangan yang muat di kuota (pilot 1: ±1,5–5,5 juta token per trial).
 4. Folder data baru untuk pilot 2 (data pilot 1 tetap sebagai arsip; trial pr-39 dan pr-44 di sana tercatat dengan klasifikasi lama).
