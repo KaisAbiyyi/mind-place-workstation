@@ -472,6 +472,7 @@ fn serve(fixture: &Fixture, ui_dir: Option<PathBuf>, allow: Vec<String>) -> Sock
         project: fixture.dir.path().to_path_buf(),
         ui_dir,
         allow_origins: allow,
+        eval_root: None,
     })
     .unwrap();
     let addr = server.local_addr();
@@ -687,6 +688,7 @@ fn a_non_loopback_bind_and_a_missing_project_are_refused() {
         project,
         ui_dir: None,
         allow_origins: vec![],
+        eval_root: None,
     };
     let err = Server::bind(config("0.0.0.0:7474", fixture.dir.path().to_path_buf()))
         .err()

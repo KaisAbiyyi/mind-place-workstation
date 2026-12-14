@@ -1049,3 +1049,78 @@ fn the_note_about_leftover_processes_survives_a_locked_build_output() {
     assert!(note.contains("stopped 1 process(es)"), "{note}");
     assert!(note.contains("LNK1104"), "{note}");
 }
+
+#[test]
+fn a_cancel_requested_before_the_first_trial_runs_nothing_and_a_later_run_resumes() {
+    let fixture = fixture();
+    let experiment = experiment(&fixture);
+    let set = taskset::build(&experiment, None).unwrap();
+    let ctx = context(&experiment, &fixture);
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let summary =
+        run::execute_cancellable(&ctx, &set, &Filter::default(), None, &cancel, &mut |_| {})
+            .unwrap();
+    assert_eq!(summary.ran, 0);
+    assert!(summary.cancelled);
+    assert!(summary
+        .stopped
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("cancelled"));
+    assert!(run::read_results(&fixture.data).unwrap().is_empty());
+
+    // The same data directory resumes once the cancel is no longer requested.
+    let resume = std::sync::atomic::AtomicBool::new(false);
+    let summary =
+        run::execute_cancellable(&ctx, &set, &Filter::default(), None, &resume, &mut |_| {})
+            .unwrap();
+    assert!(summary.ran > 0);
+    assert!(summary.stopped.is_none());
+    assert!(!summary.cancelled);
+
+    // With nothing left to do, a cancel stops nothing.
+    let summary =
+        run::execute_cancellable(&ctx, &set, &Filter::default(), None, &cancel, &mut |_| {})
+            .unwrap();
+    assert_eq!(summary.ran, 0);
+    assert!(!summary.cancelled && summary.stopped.is_none());
+}
+
+#[test]
+fn a_cancel_calls_no_learn_step_and_a_later_run_catches_up() {
+    let fixture = fixture();
+    let mut experiment = experiment(&fixture);
+    experiment.conditions = BTreeMap::from([("C".to_owned(), recording_condition())]);
+    let set = taskset::build(&experiment, None).unwrap();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    let ctx = context(&experiment, &fixture);
+    let filter = Filter {
+        replicates: vec![1],
+        ..Filter::default()
+    };
+    let learned = |events: &[String]| events.iter().any(|e| e.starts_with("learn."));
+
+    // Cancel arrives while the train trial runs: the trial is kept, its learn step waits.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let summary = run::execute_cancellable(&ctx, &set, &filter, None, &cancel, &mut |line| {
+        if line.starts_with("running ") {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    assert!(summary.cancelled);
+    assert_eq!(summary.ran, 1);
+    assert!(!learned(&recorded(&fixture.data, "hook.event")));
+
+    // Cancel is already set when the run resumes: the unfinished learn step is not run either.
+    let summary =
+        run::execute_cancellable(&ctx, &set, &filter, None, &cancel, &mut |_| {}).unwrap();
+    assert!(summary.cancelled);
+    assert_eq!((summary.ran, summary.skipped_done), (0, 1));
+    assert!(!learned(&recorded(&fixture.data, "hook.event")));
+
+    let summary = run::execute(&ctx, &set, &filter, None, &mut |_| {}).unwrap();
+    assert!(!summary.cancelled);
+    assert_eq!((summary.ran, summary.skipped_done), (1, 1));
+    assert!(learned(&recorded(&fixture.data, "hook.event")));
+}

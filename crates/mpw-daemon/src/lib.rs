@@ -5,6 +5,7 @@
 pub mod board;
 mod chat;
 pub mod client;
+pub mod eval_api;
 pub mod http;
 mod operator;
 pub mod orca;
@@ -155,7 +156,7 @@ where
         Some("--health-json") => serde_json::to_string_pretty(&service.health())
             .map_err(|err| MpwError::ContractViolation(err.to_string())),
         Some("--help" | "-h") => Ok(
-            "Usage: mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>]\n       mpw-daemon [--version | --health-json | --help]"
+            "Usage: mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]\n       mpw-daemon [--version | --health-json | --help]"
                 .to_string(),
         ),
         Some(other) => Err(MpwError::InvalidInput(format!(

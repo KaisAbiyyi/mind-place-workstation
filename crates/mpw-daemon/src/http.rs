@@ -16,6 +16,7 @@
 //! `/v1/projects/<id>/tasks/<kind>/<name>` and `/v1/projects/<id>/rules/budget`.
 
 use crate::board::Board;
+use crate::eval_api::{self, EvalService};
 use crate::runtime::{
     decode, DispatchRequest, HookRequest, PtyCloseRequest, PtyInputRequest, PtyResizeRequest,
     ResumeRequest, Runtime,
@@ -33,6 +34,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_BIND: &str = "127.0.0.1:7474";
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
+/// One evaluation contract (64 KiB) once it is wrapped in JSON.
+const MAX_CONTRACT_BODY_BYTES: usize = 256 * 1024;
+/// Every contract of an experiment at once.
+const MAX_IMPORT_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -122,6 +127,9 @@ pub struct ServerConfig {
     pub ui_dir: Option<PathBuf>,
     /// Origins besides the server's own that may call the API, matched exactly.
     pub allow_origins: Vec<String>,
+    /// Folder holding the evaluation experiments (`/v1/operator/eval/*`). Defaults to
+    /// `<project>/.mindplace/eval`. Only used when the owner runtime is enabled.
+    pub eval_root: Option<PathBuf>,
 }
 
 /// A bound listener, ready to run.
@@ -138,6 +146,7 @@ struct Shared {
     bind_addr: String,
     project: PathBuf,
     runtime: Option<Arc<Runtime>>,
+    eval: Option<Arc<EvalService>>,
 }
 
 impl Server {
@@ -166,6 +175,24 @@ impl Server {
         let address = listener
             .local_addr()
             .map_err(|err| MpwError::Unavailable(err.to_string()))?;
+        let eval = match &cli {
+            Some(cli) => {
+                let root = config
+                    .eval_root
+                    .clone()
+                    .unwrap_or_else(|| config.project.join(".mindplace").join("eval"));
+                let root = std::path::absolute(root)
+                    .map_err(|err| MpwError::InvalidInput(format!("eval root: {err}")))?;
+                let project = std::path::absolute(&config.project)
+                    .map_err(|err| MpwError::InvalidInput(format!("project: {err}")))?;
+                Some(Arc::new(EvalService::new(
+                    root,
+                    project,
+                    cli.to_string_lossy().into_owned(),
+                )))
+            }
+            None => None,
+        };
         let runtime = cli
             .map(|cli| Runtime::open(&config.project, cli, address))
             .transpose()?;
@@ -183,6 +210,7 @@ impl Server {
                 },
                 project: config.project,
                 runtime,
+                eval,
             }),
         })
     }
@@ -312,7 +340,7 @@ fn read_request(stream: &mut RequestIo) -> std::io::Result<Parsed> {
                     return Ok(Parsed::Bad(400, "invalid content length"));
                 }
                 length = value.parse::<usize>().ok();
-                if length.is_none_or(|bytes| bytes > MAX_BODY_BYTES) {
+                if length.is_none_or(|bytes| bytes > body_limit(&request.path)) {
                     return Ok(Parsed::Bad(413, "request body too large"));
                 }
                 continue;
@@ -334,6 +362,15 @@ fn read_request(stream: &mut RequestIo) -> std::io::Result<Parsed> {
         return Ok(Parsed::Bad(400, "incomplete request body"));
     }
     Ok(Parsed::Ok(request))
+}
+
+/// The largest body a path takes.
+fn body_limit(path: &str) -> usize {
+    match path {
+        "/v1/operator/eval/contracts/save" => MAX_CONTRACT_BODY_BYTES,
+        "/v1/operator/eval/contracts/import" => MAX_IMPORT_BODY_BYTES,
+        _ => MAX_BODY_BYTES,
+    }
 }
 
 /// `127.0.0.1`, `localhost` or `[::1]`, with this server's port or none.
@@ -451,6 +488,45 @@ fn operator(
         );
     }
     let path = request.path.trim_start_matches("/v1/operator/");
+    if let Some(route) = path.strip_prefix("eval/") {
+        let Some(service) = &shared.eval else {
+            return json_error(
+                stream,
+                404,
+                "MPW_INVALID_INPUT",
+                "eval API not available",
+                &[],
+            );
+        };
+        let body = if request.method == "POST" {
+            if request.content_type.as_deref() != Some("application/json") {
+                return json_error(
+                    stream,
+                    400,
+                    "MPW_INVALID_INPUT",
+                    "eval POST needs application/json",
+                    &[],
+                );
+            }
+            request.body.as_slice()
+        } else {
+            &[]
+        };
+        let outcome = eval_api::route(service, &request.method, route, &request.query, body);
+        // Reading a repository can take longer than the connection deadline, and the work is
+        // already done: the answer gets a deadline of its own.
+        stream.deadline = Instant::now() + IO_TIMEOUT;
+        return match outcome {
+            Ok(value) => respond(
+                stream,
+                200,
+                "application/json",
+                value.to_string().as_bytes(),
+                &[],
+            ),
+            Err((status, code, message)) => json_error(stream, status, code, &message, &[]),
+        };
+    }
     let result = match request.method.as_str() {
         "GET" => match path.split('/').collect::<Vec<_>>().as_slice() {
             ["task", project, kind, name] if slug(project) && slug(kind) && slug(name) => {
@@ -805,7 +881,8 @@ fn respond(
     stream.flush()
 }
 
-/// `mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--allow-origin <origin>]`
+/// `mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
+/// [--allow-origin <origin>]`. Without `--eval-root`, `MPW_EVAL_ROOT` names it.
 pub fn serve_command<I, S>(args: I) -> Result<std::convert::Infallible>
 where
     I: IntoIterator<Item = S>,
@@ -816,6 +893,7 @@ where
         project: PathBuf::new(),
         ui_dir: None,
         allow_origins: Vec::new(),
+        eval_root: None,
     };
     let mut args = args.into_iter();
     let mut project = None;
@@ -825,19 +903,27 @@ where
             "--project" => project = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
             "--bind" => config.bind_addr = args.next().ok_or_else(value)?.as_ref().to_owned(),
             "--ui" => config.ui_dir = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
+            "--eval-root" => {
+                config.eval_root = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref()))
+            }
             "--allow-origin" => config
                 .allow_origins
                 .push(args.next().ok_or_else(value)?.as_ref().to_owned()),
             other => {
                 return Err(MpwError::InvalidInput(format!(
                     "unknown option '{other}'; usage: mpw-daemon serve --project <dir> \
-                     [--bind <addr>] [--ui <dir>] [--allow-origin <origin>]"
+                     [--bind <addr>] [--ui <dir>] [--eval-root <dir>] [--allow-origin <origin>]"
                 )))
             }
         }
     }
     config.project =
         project.ok_or_else(|| MpwError::InvalidInput("--project <dir> is required".into()))?;
+    if config.eval_root.is_none() {
+        config.eval_root = std::env::var_os("MPW_EVAL_ROOT")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+    }
     let binary = std::env::current_exe().map_err(crate::runtime::unavailable)?;
     let sibling = binary.with_file_name(format!("mpw{}", std::env::consts::EXE_SUFFIX));
     let cli = if sibling.is_file() {

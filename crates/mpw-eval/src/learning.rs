@@ -108,7 +108,7 @@ fn move_aside(dir: &Path) -> Result<PathBuf> {
 /// `path` in a form two paths can be compared in, whether or not it exists yet: the part that
 /// exists is resolved (links, short names, letter case), and Windows' `\\?\` prefix, which
 /// only a resolved path carries, is dropped.
-fn resolved(path: &Path) -> PathBuf {
+pub fn resolved(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let real = absolute
         .ancestors()
