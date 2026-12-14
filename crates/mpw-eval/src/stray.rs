@@ -105,8 +105,15 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    /// Serializes copy-and-spawn across test threads. Another thread forking while this copy is
+    /// still open for writing makes `exec` fail with `ETXTBSY` ("Text file busy") on Linux.
+    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A copy of a long-running system program inside `dir`, so its executable lies there.
     fn spawn_copy(dir: &Path) -> std::process::Child {
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         #[cfg(windows)]
         let (source, name, args) = (
             std::path::PathBuf::from(std::env::var("SystemRoot").unwrap())
