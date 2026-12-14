@@ -218,8 +218,15 @@ fn task_set_settings(experiment: &Experiment) -> impl PartialEq + '_ {
     )
 }
 
-/// Points each task at its MPW task `mpw/task/<id>`, when the experiment's project has it.
+/// Points each task at its MPW task `mpw/task/<id>`, when the experiment's project has it, and
+/// drops what an earlier project pointed it at. A key of another shape was set by hand and is
+/// kept.
 fn map_tasks(experiment: &Experiment, set: &mut TaskSet) -> mpw_core::Result<usize> {
+    for task in &mut set.tasks {
+        if task.mpw_task == Some(format!("mpw/task/{}", task.id)) {
+            task.mpw_task = None;
+        }
+    }
     let Some(project) = &experiment.mpw_project else {
         return Ok(0);
     };
@@ -821,7 +828,23 @@ impl EvalService {
             Some(work) => Some(check_work_dir(work, &self.forbidden(&experiment))?),
             None => None,
         };
+        // Another MPW project holds other tasks. Mapped here because a frozen setup cannot
+        // build again.
+        let remapped = match &stored {
+            Some(Ok(old))
+                if old.mpw_project != experiment.mpw_project
+                    && dir.join(taskset::FILE).is_file() =>
+            {
+                let mut set = TaskSet::load(&dir).map_err(from_mpw)?;
+                map_tasks(&experiment, &mut set).map_err(from_mpw)?;
+                Some(set)
+            }
+            _ => None,
+        };
         experiment.save(&dir).map_err(from_mpw)?;
+        if let Some(set) = remapped {
+            set.save(&dir).map_err(from_mpw)?;
+        }
         if let Some(work) = &work_dir {
             let text = json!({ "work_dir": work }).to_string();
             fs::write(dir.join(OPERATOR_FILE), text).map_err(io_error)?;

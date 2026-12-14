@@ -761,14 +761,25 @@ fn building_maps_each_task_to_its_mpw_task_when_the_project_has_one() {
     )
     .unwrap();
     let mut exp = experiment(&fixture, "pilot");
-    exp.mpw_project = Some(project);
+    exp.mpw_project = Some(project.clone());
     let built = daemon.prepare(&fixture, &exp);
     assert_eq!(built["mpw_tasks"], 1);
     let tasks = daemon.state("pilot")["taskset"]["tasks"].clone();
     assert_eq!(tasks[0]["mpw_task"], "mpw/task/pr-2");
     assert_eq!(tasks[1]["mpw_task"], Value::Null);
+
+    // Changing the project maps again, also once a frozen setup can no longer build.
+    save_contracts(&daemon, "pilot");
+    daemon.ok("contracts/freeze", json!({ "exp": "pilot" }));
+    let mapped = |daemon: &Daemon| daemon.state("pilot")["taskset"]["tasks"][0]["mpw_task"].clone();
+    exp.mpw_project = None;
+    daemon.ok("init", json!({ "exp": "pilot", "experiment": exp }));
+    assert_eq!(mapped(&daemon), Value::Null);
+    exp.mpw_project = Some(project);
+    daemon.ok("init", json!({ "exp": "pilot", "experiment": exp }));
+    assert_eq!(mapped(&daemon), "mpw/task/pr-2");
     daemon.refused(
-        "build",
+        "contracts/check",
         json!({ "exp": "pilot", "limt": 1 }),
         400,
         "MPW_INVALID_INPUT",
