@@ -6,7 +6,6 @@
   "permissions": [
     "allow-app-state",
     "allow-choose-folder",
-    "allow-start-workstation",
-    "allow-stop-workstation"
+    "allow-start-workstation"
   ]
 }

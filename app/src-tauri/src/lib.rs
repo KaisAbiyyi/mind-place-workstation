@@ -34,6 +34,9 @@ const MENU_RESTART: &str = "mpw-restart";
 
 struct AppState {
     config_dir: PathBuf,
+    /// Serializes starting a daemon, so two starts (a click and a menu restart) cannot attach to
+    /// or replace each other's daemon half-way.
+    lifecycle: Mutex<()>,
     running: Mutex<Option<Running>>,
     /// The daemon origin the window may navigate to; `None` while no daemon is in use.
     daemon_origin: Mutex<Option<String>>,
@@ -75,12 +78,17 @@ fn path_text(path: &Option<PathBuf>) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// A setting from the environment; an empty value counts as not set, everywhere.
+fn env_choice(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
 fn effective_config(dir: &Path) -> Result<Config, String> {
     let mut config = Config::load(dir)?;
-    if let Some(project) = std::env::var_os("MPW_APP_PROJECT").filter(|value| !value.is_empty()) {
+    if let Some(project) = env_choice("MPW_APP_PROJECT") {
         config.project = Some(PathBuf::from(project));
     }
-    if let Some(root) = std::env::var_os("MPW_APP_EVAL_ROOT").filter(|value| !value.is_empty()) {
+    if let Some(root) = env_choice("MPW_APP_EVAL_ROOT") {
         config.eval_root = Some(PathBuf::from(root));
     }
     Ok(config)
@@ -153,6 +161,7 @@ async fn start_workstation(
 ) -> Result<StartView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let _lifecycle = state.lifecycle.lock().map_err(|_| "state is poisoned")?;
         let project = config::validate_project(Path::new(&project))?;
         let eval_root = match eval_root
             .as_deref()
@@ -168,7 +177,7 @@ async fn start_workstation(
             eval_root: eval_root.clone(),
         };
         // Folder choices made through the environment are for one run and are not saved.
-        if std::env::var_os("MPW_APP_PROJECT").is_none() {
+        if env_choice("MPW_APP_PROJECT").is_none() {
             saved.save(&state.config_dir)?;
         }
         state.stop();
@@ -212,12 +221,6 @@ fn operator_credential(
     Ok(daemon.token().expose().to_owned())
 }
 
-/// Stops a daemon this app started (an attached one is left running).
-#[tauri::command]
-fn stop_workstation(state: State<'_, AppState>) {
-    state.stop();
-}
-
 /// Whether the window may load `url`: the picker page, or the daemon this app is using.
 fn navigation_allowed(app: &AppHandle, url: &tauri::Url) -> bool {
     let local = matches!(url.scheme(), "tauri" | "about")
@@ -241,13 +244,20 @@ fn shell_url() -> &'static str {
     }
 }
 
-fn back_to_shell(app: &AppHandle, stop: bool, query: &str) {
-    if stop {
-        app.state::<AppState>().stop();
-    }
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.eval(format!("window.location.replace('{}{query}')", shell_url()));
-    }
+/// Stops the daemon this app started and returns the window to the picker. It waits for a start
+/// that is still running (the lifecycle lock), so it runs off the UI thread.
+fn back_to_shell(app: &AppHandle, query: &'static str) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        {
+            let _lifecycle = state.lifecycle.lock();
+            state.stop();
+        }
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+            let _ = window.eval(format!("window.location.replace('{}{query}')", shell_url()));
+        }
+    });
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -274,8 +284,7 @@ pub fn run() {
             app_state,
             choose_folder,
             start_workstation,
-            operator_credential,
-            stop_workstation
+            operator_credential
         ])
         .setup(|app| {
             let config_dir = match std::env::var_os("MPW_APP_CONFIG_DIR").filter(|v| !v.is_empty())
@@ -285,6 +294,7 @@ pub fn run() {
             };
             app.manage(AppState {
                 config_dir,
+                lifecycle: Mutex::new(()),
                 running: Mutex::new(None),
                 daemon_origin: Mutex::new(None),
             });
@@ -305,8 +315,8 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_CHANGE => back_to_shell(app, true, "?setup=1"),
-            MENU_RESTART => back_to_shell(app, true, ""),
+            MENU_CHANGE => back_to_shell(app, "?setup=1"),
+            MENU_RESTART => back_to_shell(app, ""),
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -339,6 +349,18 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_setting_counts_as_not_set() {
+        let name = "MPW_APP_TEST_EMPTY_SETTING";
+        std::env::remove_var(name);
+        assert_eq!(env_choice(name), None);
+        std::env::set_var(name, "");
+        assert_eq!(env_choice(name), None);
+        std::env::set_var(name, "D:/work");
+        assert_eq!(env_choice(name), Some("D:/work".into()));
+        std::env::remove_var(name);
+    }
+
+    #[test]
     fn shell_url_is_the_local_app_origin() {
         let url = tauri::Url::parse(shell_url()).expect("url");
         assert!(url.host_str().is_some());
@@ -349,6 +371,7 @@ mod tests {
     fn stopping_with_nothing_running_is_a_no_op() {
         let state = AppState {
             config_dir: PathBuf::new(),
+            lifecycle: Mutex::new(()),
             running: Mutex::new(None),
             daemon_origin: Mutex::new(Some("http://127.0.0.1:1".into())),
         };

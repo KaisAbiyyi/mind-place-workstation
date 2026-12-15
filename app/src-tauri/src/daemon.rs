@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 const TOKEN_FILE: &str = ".git/mpw-daemon-owner-token";
 const DISCOVERY_FILE: &str = ".mindplace/daemon/endpoint.json";
+const LOCK_FILE: &str = ".mindplace/daemon/daemon.lock";
+const STATE_DIR: &str = ".mindplace/daemon";
 const LISTEN_PREFIX: &str = "mpw-daemon API on http://";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -108,13 +110,27 @@ pub fn start(settings: &Settings) -> Result<Running, String> {
     spawn(settings)
 }
 
+/// Attaches only to a live daemon of this very project. The recorded endpoint alone proves
+/// nothing: it outlives the daemon, and its port may since belong to another program or to
+/// another project's daemon. So the daemon's lock must be held, and the daemon that answers must
+/// say it is running with this project's state folder, before the app trusts it with anything.
 fn attach(project: &Path) -> Result<Option<Running>, String> {
+    if !daemon_lock_held(project) {
+        // No daemon is alive for this project; whatever endpoint is on disk is a leftover.
+        return Ok(None);
+    }
     let Some(address) = discovery_address(project) else {
         return Ok(None);
     };
-    if !is_healthy(address) {
-        // A leftover file from a daemon that has ended.
+    let Some(health) = health_of(address) else {
         return Ok(None);
+    };
+    if !health.belongs_to(project) {
+        return Err(format!(
+            "{address} is recorded as the daemon of {} but is not that daemon; \
+             stop what is using it or remove .mindplace/daemon/endpoint.json",
+            project.display()
+        ));
     }
     if !serves_ui(address) {
         return Err(format!(
@@ -221,7 +237,7 @@ fn spawn(settings: &Settings) -> Result<Running, String> {
         }
     };
     // From here an early return drops `running`, which stops the child.
-    if !wait_healthy(address, Duration::from_secs(5)) {
+    if !wait_for_daemon(address, &settings.project, Duration::from_secs(5)) {
         return Err(failure("mpw-daemon did not answer /health", &errors));
     }
     running.token = read_token(&settings.project)?;
@@ -330,14 +346,76 @@ fn http_get(address: SocketAddr, path: &str) -> std::io::Result<(u16, String)> {
     Ok((status, text))
 }
 
+/// What `GET /health` says about the daemon behind an address.
+#[derive(Debug)]
+struct Health {
+    status: String,
+    state_dir: PathBuf,
+}
+
+impl Health {
+    /// True for a running daemon whose state folder is this project's.
+    fn belongs_to(&self, project: &Path) -> bool {
+        self.status == "running" && same_path(&self.state_dir, &project.join(STATE_DIR))
+    }
+}
+
+fn health_of(address: SocketAddr) -> Option<Health> {
+    let (status, reply) = http_get(address, "/health").ok()?;
+    if status != 200 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(split_reply(&reply).1).ok()?;
+    Some(Health {
+        status: value.get("status")?.as_str()?.to_owned(),
+        state_dir: PathBuf::from(value.get("state_dir")?.as_str()?),
+    })
+}
+
+/// The head and the body of an HTTP reply.
+fn split_reply(reply: &str) -> (&str, &str) {
+    reply.split_once("\r\n\r\n").unwrap_or((reply, ""))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// True while a live daemon holds this project's daemon lock (the daemon takes it for its whole
+/// life, and the system drops it if the daemon dies). The lock is only tried, never kept.
+fn daemon_lock_held(project: &Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(project.join(LOCK_FILE))
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(_)) => false,
+    }
+}
+
+/// Plain liveness: something answers `/health` with 200.
+#[cfg(test)]
 fn is_healthy(address: SocketAddr) -> bool {
     http_get(address, "/health").is_ok_and(|(status, _)| status == 200)
 }
 
-fn wait_healthy(address: SocketAddr, within: Duration) -> bool {
+/// True when the daemon behind `address` is running for `project`.
+fn is_daemon_of(address: SocketAddr, project: &Path) -> bool {
+    health_of(address).is_some_and(|health| health.belongs_to(project))
+}
+
+fn wait_for_daemon(address: SocketAddr, project: &Path, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     loop {
-        if is_healthy(address) {
+        if is_daemon_of(address, project) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -347,9 +425,19 @@ fn wait_healthy(address: SocketAddr, within: Duration) -> bool {
     }
 }
 
+/// True when `GET /` is an HTML page: the type is read from the reply's headers only.
 fn serves_ui(address: SocketAddr) -> bool {
     http_get(address, "/").is_ok_and(|(status, reply)| {
-        status == 200 && reply.to_ascii_lowercase().contains("text/html")
+        status == 200
+            && split_reply(&reply).0.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("content-type")
+                        && value
+                            .trim_start()
+                            .to_ascii_lowercase()
+                            .starts_with("text/html")
+                })
+            })
     })
 }
 
@@ -627,6 +715,153 @@ mod tests {
         let beside = exe.parent().expect("parent").join(&name);
         fs::write(&beside, b"x").expect("write");
         assert_eq!(locate_daemon(None, &exe, &manifest), Some(beside));
+    }
+
+    /// Serves one canned reply per connection, in order, then ends.
+    fn serve_replies(replies: Vec<String>) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            for reply in replies {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 256];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match std::io::Read::read(&mut stream, &mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => request.extend_from_slice(&chunk[..count]),
+                    }
+                }
+                stream.write_all(reply.as_bytes()).expect("reply");
+            }
+        });
+        (address, server)
+    }
+
+    fn json_reply(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn html_reply() -> String {
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 6\r\n\r\n<html>"
+            .to_owned()
+    }
+
+    fn health_json(status: &str, state_dir: &Path) -> String {
+        serde_json::json!({ "status": status, "state_dir": state_dir }).to_string()
+    }
+
+    /// A project folder whose recorded endpoint is `address`, with a credential file.
+    fn recorded_project(address: SocketAddr) -> tempfile::TempDir {
+        let project = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(project.path().join(STATE_DIR)).expect("state dir");
+        fs::write(
+            project.path().join(DISCOVERY_FILE),
+            serde_json::json!({ "address": address.to_string() }).to_string(),
+        )
+        .expect("endpoint");
+        fs::write(project.path().join(LOCK_FILE), b"").expect("lock file");
+        fs::create_dir_all(project.path().join(".git")).expect("git dir");
+        fs::write(project.path().join(TOKEN_FILE), "ab".repeat(32)).expect("token");
+        project
+    }
+
+    fn hold_lock(project: &Path) -> fs::File {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(project.join(LOCK_FILE))
+            .expect("lock file");
+        file.lock().expect("lock");
+        file
+    }
+
+    #[test]
+    fn a_leftover_endpoint_is_not_trusted_when_no_daemon_holds_the_lock() {
+        // The port now belongs to something that answers like a daemon would.
+        let (address, server) = serve_replies(vec![]);
+        let project = recorded_project(address);
+        assert!(!daemon_lock_held(project.path()));
+        assert!(attach(project.path()).expect("no error").is_none());
+        server.join().expect("server");
+        // No lock file at all is the same.
+        fs::remove_file(project.path().join(LOCK_FILE)).expect("remove");
+        assert!(attach(project.path()).expect("no error").is_none());
+    }
+
+    #[test]
+    fn attach_needs_the_running_daemon_of_this_project() {
+        // A daemon of another project (or a read-only server) behind the recorded port.
+        for (status, other_project) in [("running", true), ("read-only", false)] {
+            let elsewhere = tempfile::tempdir().expect("tempdir");
+            let project = recorded_project(SocketAddr::from(([127, 0, 0, 1], 9)));
+            let state = if other_project {
+                elsewhere.path().join(STATE_DIR)
+            } else {
+                project.path().join(STATE_DIR)
+            };
+            fs::create_dir_all(&state).expect("state");
+            let (address, server) =
+                serve_replies(vec![json_reply(&health_json(status, &state)), html_reply()]);
+            fs::write(
+                project.path().join(DISCOVERY_FILE),
+                serde_json::json!({ "address": address.to_string() }).to_string(),
+            )
+            .expect("endpoint");
+            let _lock = hold_lock(project.path());
+            let error = attach(project.path()).expect_err("must refuse");
+            assert!(error.contains("is not that daemon"), "{status}: {error}");
+            drop(server);
+        }
+    }
+
+    #[test]
+    fn attach_takes_the_live_daemon_of_this_project() {
+        let project = recorded_project(SocketAddr::from(([127, 0, 0, 1], 9)));
+        let state = project.path().join(STATE_DIR);
+        let (address, server) = serve_replies(vec![
+            json_reply(&health_json("running", &state)),
+            html_reply(),
+        ]);
+        fs::write(
+            project.path().join(DISCOVERY_FILE),
+            serde_json::json!({ "address": address.to_string() }).to_string(),
+        )
+        .expect("endpoint");
+        let _lock = hold_lock(project.path());
+        assert!(daemon_lock_held(project.path()));
+        let running = attach(project.path())
+            .expect("attaches")
+            .expect("a daemon is there");
+        assert!(!running.owned());
+        assert_eq!(running.origin(), origin_of(address));
+        assert_eq!(running.token().expose(), "ab".repeat(32));
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn a_reply_that_is_not_a_daemon_health_is_not_attached() {
+        let (address, server) = serve_replies(vec![json_reply("hello, not json")]);
+        let project = recorded_project(address);
+        let _lock = hold_lock(project.path());
+        assert!(attach(project.path()).expect("no error").is_none());
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn the_ui_type_is_read_from_the_headers_only() {
+        let (address, server) = serve_replies(vec![
+            json_reply("text/html"),
+            html_reply(),
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n".into(),
+        ]);
+        assert!(!serves_ui(address), "text/html in the body is not a page");
+        assert!(serves_ui(address));
+        assert!(!serves_ui(address), "a 404 is not the UI");
+        server.join().expect("server");
     }
 
     /// Starts the real daemon built in this workspace (when it is built), checks the credential

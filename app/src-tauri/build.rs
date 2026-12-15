@@ -6,7 +6,6 @@ fn main() {
         "choose_folder",
         "start_workstation",
         "operator_credential",
-        "stop_workstation",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

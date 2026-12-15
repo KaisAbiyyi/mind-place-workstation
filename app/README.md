@@ -26,7 +26,13 @@ daemon** restarts it.
    commands (`capabilities/default.json`).
 2. `start_workstation` attaches to the project's running `mpw-daemon` if there is one, otherwise starts
    `mpw-daemon serve --project <dir> --bind 127.0.0.1:0 --ui <ui/dist> [--eval-root <dir>]`. The OS picks
-   the port; the daemon refuses anything but loopback.
+   the port; the daemon refuses anything but loopback. The recorded endpoint (`.mindplace/daemon/endpoint.json`)
+   outlives a daemon and its port can later belong to another program, so the app attaches only when
+   the project's `daemon.lock` is held by a live process **and** `GET /health` answers `running` with this
+   project's own state folder (and `GET /` is an HTML page). Anything else is ignored (stale) or refused
+   with a message; the credential is never handed to an unverified listener. An attached daemon keeps the
+   `--eval-root` it was started with; the app's evaluation folder choice only applies to a daemon the app
+   starts. IPv4 and IPv6 loopback (`127.0.0.1`, `[::1]`) both work.
 3. The window then navigates to the daemon's own origin (`http://127.0.0.1:<port>/`), so the UI is
    same-origin with `/v1/operator/*` as the daemon requires (loopback + same origin + owner token). Any
    other navigation is refused by the window (`on_navigation`).
