@@ -722,7 +722,7 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     return card(env.dom, { title: t("eval.pick.title"), subtitle: t("eval.pick.lead"), level: "h3" },
       labelled(t("eval.pick.label"), select),
       act(t("eval.pick.reload"), "eval:reload", () => execute(async () => { await loadList(); draw("eval:reload"); }), "ghost"),
-      act(t("eval.connect.change"), "eval:token", changeToken, "ghost"),
+      act(t(env.credential === undefined ? "eval.connect.change" : "eval.connect.reconnect"), "eval:token", changeToken, "ghost"),
       experiments.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.pick.empty")) : null,
       form);
   }
@@ -1090,17 +1090,24 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     return h("div", { class: "mpw-dialog-scrim" }, panel);
   }
 
+  /** Connects with the host-supplied credential, or with the one that was typed. */
+  function connect(): void {
+    execute(async () => {
+      const host = env.credential;
+      token = (host === undefined ? text("token") : await host()).trim();
+      await loadList();
+      if (dead) return;
+      connected = true;
+      drafts.delete("token");
+      draw("eval:reload");
+    });
+  }
+
   function connectCard(): DomNode {
-    return card(env.dom, { title: t("eval.connect.title"), subtitle: t("eval.connect.lead"), level: "h3" },
-      labelled(t("action.token"), input("token", "password")),
-      act(t("action.unlock"), "eval:connect", () => execute(async () => {
-        token = text("token").trim();
-        await loadList();
-        if (dead) return;
-        connected = true;
-        drafts.delete("token");
-        draw("eval:reload");
-      }), "primary"));
+    const hosted = env.credential !== undefined;
+    return card(env.dom, { title: t("eval.connect.title"), subtitle: t(hosted ? "eval.connect.hosted" : "eval.connect.lead"), level: "h3" },
+      hosted ? null : labelled(t("action.token"), input("token", "password")),
+      act(t("action.unlock"), "eval:connect", connect, "primary"));
   }
 
   function draw(focusFid?: string): void {
@@ -1150,6 +1157,8 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
   }
 
   draw();
+  // A host that supplies the credential connects at once; a failure leaves the button to retry.
+  if (env.credential !== undefined) connect();
   return {
     node: root,
     /** The language changed: the same screen, the same drafts, new words. */

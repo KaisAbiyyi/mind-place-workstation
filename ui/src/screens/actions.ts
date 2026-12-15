@@ -398,9 +398,10 @@ export function taskActions(
       trigger = act(t(label), () => {
         open = true;
         screen = task.status !== "ready";
+        const host = env.credential;
         const secret = input("password");
-        body.replaceChildren(field(t("action.token"), secret), act(t("action.unlock"), () => execute(async (active) => {
-          token = secret.value.trim();
+        const unlock = (): void => execute(async (active) => {
+          token = (host === undefined ? secret.value : await host()).trim();
           const [forecast, templates] = await Promise.all([
             api.pace(token).catch(() => []),
             task.status === "ready" ? api.templates(token, task.project).catch(() => []) : Promise.resolve([]),
@@ -409,10 +410,14 @@ export function taskActions(
           quota = forecast;
           versions = templates;
           await loadActivity(active, true);
-        }), true));
+        });
+        // A host that supplies the credential needs no typing: connect at once, and keep the
+        // button for a retry if that fails.
+        body.replaceChildren(...(host === undefined ? [field(t("action.token"), secret)] : []), act(t("action.unlock"), unlock, true));
         draw();
         layout();
-        secret.focus();
+        if (host === undefined) secret.focus();
+        else unlock();
       }, true);
       root.replaceChildren(...(actionable ? [trigger] : []));
     } else {

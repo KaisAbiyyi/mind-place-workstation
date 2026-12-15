@@ -6,4 +6,14 @@ const target = document.getElementById("app");
 if (target === null) {
   throw new Error("missing #app");
 }
-mount(target, createHttpDaemonClient(window.location.origin), { embedded: false });
+
+// Inside the Mind Place Workstation desktop app the app hands over the operator credential, so
+// it is never typed and never in the address. In a plain browser there is no such host and the
+// operator screens ask for the token as before.
+const invoke = window.__TAURI__?.core?.invoke;
+const credential = typeof invoke === "function" ? async () => String(await invoke("operator_credential")) : undefined;
+
+mount(target, createHttpDaemonClient(window.location.origin), {
+  embedded: false,
+  ...(credential === undefined ? {} : { credential }),
+});

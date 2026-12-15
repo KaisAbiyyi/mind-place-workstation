@@ -5,6 +5,13 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "build:ui": "npm --prefix ../ui run build",
+    "build:daemon": "cargo build --release --manifest-path ../Cargo.toml -p mpw-daemon -p mpw-cli",
+    "build:app": "cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "build": "npm run build:ui && npm run build:daemon && npm run build:app",
+    "launch": "node scripts/launch.mjs",
+    "dev": "node scripts/launch.mjs --debug",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "tauri": "tauri"
   }
 }

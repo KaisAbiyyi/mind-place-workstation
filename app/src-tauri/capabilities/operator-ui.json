@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "operator-ui",
+  "description": "The Workstation UI served by the loopback daemon (IPv4 or IPv6 loopback) may fetch the owner credential, and nothing else. The command also checks that the page is the daemon this window is showing.",
+  "local": false,
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*",
+      "http://\\[\\:\\:1\\]:*"
+    ]
+  },
+  "permissions": [
+    "allow-operator-credential"
+  ]
+}

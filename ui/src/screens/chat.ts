@@ -74,8 +74,9 @@ export function projectChat(env: Env, project: string, client: ProjectChatClient
       }));
   }
 
-  panel.append(label(t("action.token"), password), action(t("action.unlock"), async () => {
-    token = password.value.trim();
+  const host = env.credential;
+  panel.append(...(host === undefined ? [label(t("action.token"), password)] : []), action(t("action.unlock"), async () => {
+    token = (host === undefined ? password.value : await host()).trim();
     const providers = await client.providers(token);
     if (!disposed) {
       password.value = "";
