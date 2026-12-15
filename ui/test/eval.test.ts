@@ -142,6 +142,7 @@ interface Fake {
   current: EvalState;
   list: EvalExperimentSummary[];
   texts: Record<string, string>;
+  check?: { gaps: { task: string; missing: string[] }[]; without_contract: string[] };
   trialDetail: Awaited<ReturnType<EvalClient["trial"]>>;
 }
 
@@ -174,7 +175,7 @@ function evalFake(initial: EvalState = evalState()): Fake {
       build: (_token, exp, limit) => record("build", { tasks: 2, train: 1, held_out: 1, excluded: [] }, exp, limit),
       saveContract: (_token, exp, task, text) => { fake.texts[task] = text; return record("saveContract", {}, exp, task, text); },
       importContracts: (_token, exp, contracts) => record("importContracts", { imported: Object.keys(contracts).length }, exp, contracts),
-      checkContracts: (_token, exp) => record("checkContracts", { gaps: [{ task: "pr-2", missing: ["merge_decision", "--mode"] }], without_contract: ["pr-3"] }, exp),
+      checkContracts: (_token, exp) => record("checkContracts", fake.check ?? { gaps: [{ task: "pr-2", missing: ["merge_decision", "--mode"] }], without_contract: ["pr-3"] }, exp),
       freezeContracts: (_token, exp) => {
         const files = { "pr-2": "aa", "pr-3": "bb" };
         fake.current = { ...fake.current, contracts: { ...fake.current.contracts, frozen: { frozen_at: 1, files }, frozen_flag: true } };
@@ -819,4 +820,141 @@ test("the HTTP client maps each eval method to its route, with the token and the
   assert.ok(seen.every((item) => item.auth === "Bearer tok"));
   assert.deepEqual(seen[11]!.body, { exp: "e", confirm_name: "e", max_trials: 1 });
   assert.deepEqual(seen[5]!.body, { exp: "e", limit: 5 });
+});
+
+// ------------------------------------------------------------ review fixes (PR #54)
+
+const batchBox = (root: FakeNode, label: string): FakeNode =>
+  root.byTag("label").find((node) => node.text() === label)!.byTag("input")[0]!;
+const choice = (root: FakeNode, label: string, checked: boolean): void => {
+  const box = batchBox(root, label);
+  Object.assign(box, { checked });
+  box.dispatch("change");
+};
+const typeMax = (root: FakeNode, value: string): void => {
+  const box = root.byTag("label").find((node) => /Maksimum trial/.test(node.text()))!.byTag("input")[0]!;
+  Object.assign(box, { value });
+  box.dispatch("input");
+};
+
+test("the run estimate follows the choices live, and a choice that would run everything is refused", async () => {
+  const fake = evalFake();
+  const { root, handle } = await connected(fake);
+  root.byFid("seg-batch").click();
+  await settle();
+  const estimate = (): string | null => root.byAttr("data-estimate", "12")[0]?.getAttribute("data-estimate") ?? root.byTag("p").find((node) => node.attributes["data-estimate"] !== undefined)!.attributes["data-estimate"]!;
+  const run = (): FakeNode => root.byFid("eval:run");
+  const problem = (): string => root.byAttr("data-batch-problem", "true")[0]!.text();
+  assert.equal(estimate(), "12");
+  assert.equal(run().attributes["aria-disabled"], "false");
+
+  // The daemon reads an empty list as "all": no condition ticked must never reach it.
+  for (const name of ["A", "B", "C", "D"]) choice(root, `Kondisi ${name}`, false);
+  assert.equal(estimate(), "0");
+  assert.match(problem(), /minimal satu kondisi dan satu ulangan/);
+  assert.equal(run().attributes["aria-disabled"], "true");
+  run().click();
+  await settle();
+  assert.equal(root.byAttr("role", "dialog").length, 0, "no dialog for a choice that runs nothing");
+  assert.equal(call(fake, "run").length, 0);
+
+  choice(root, "Kondisi A", true);
+  assert.equal(estimate(), "4");
+  choice(root, "Ulangan 1", false);
+  choice(root, "Ulangan 2", false);
+  assert.match(problem(), /minimal satu kondisi dan satu ulangan/, "no replicate is refused too");
+  choice(root, "Ulangan 1", true);
+  choice(root, "Ulangan 2", true);
+
+  // A cap that is not a positive whole number is an error, never a silently dropped cap.
+  for (const bad of ["0", "-1", "1.5", "abc"]) {
+    typeMax(root, bad);
+    assert.match(problem(), /bilangan bulat positif/, `max ${bad}`);
+    assert.equal(run().attributes["aria-disabled"], "true");
+    run().click();
+    await settle();
+    assert.equal(root.byAttr("role", "dialog").length, 0, `max ${bad} opens nothing`);
+  }
+  assert.equal(call(fake, "run").length, 0, "nothing was ever sent");
+
+  typeMax(root, "3");
+  assert.equal(problem(), "");
+  assert.equal(estimate(), "3");
+  assert.equal(run().attributes["aria-disabled"], "false");
+  typeMax(root, "");
+  assert.equal(estimate(), "4");
+  handle.destroy();
+});
+
+test("a complete contract that the daemon lists with nothing missing is not a gap", async () => {
+  const fake = evalFake();
+  fake.check = { gaps: [{ task: "pr-2", missing: [] }, { task: "pr-3", missing: [] }], without_contract: [] };
+  const { root, handle } = await connected(fake);
+  root.byFid("seg-contracts").click();
+  await settle();
+  await press(root, "Cek Kelengkapan");
+  assert.equal(root.byAttr("data-gap", "pr-2").length, 0);
+  assert.equal(root.byAttr("data-gap", "pr-3").length, 0);
+  assert.match(root.byAttr("data-check", "true")[0]!.text(), /Setiap nama yang dipakai tes sudah ada di kontrak/);
+  handle.destroy();
+});
+
+test("switching experiments leaves nothing of the previous one in the form", async () => {
+  const fake = evalFake();
+  const first = evalState().experiment;
+  const other = evalState({ experiment: { ...first, name: "other", conditions: { A: first.conditions["A"]!, B: first.conditions["B"]! } } });
+  fake.list.push({ ...fake.list[0]!, id: "other", name: "other" });
+  const { root, handle } = await connected(fake);
+  assert.equal(root.byAttr("data-condition", "C").length, 1, "the first experiment has C");
+
+  root.byFid("seg-report").click();
+  await settle();
+  const baseline = root.byTag("select").find((node) => node.attributes["data-fid"] === undefined && node.byTag("option").some((o) => o.text() === "D"))!;
+  Object.assign(baseline, { value: "D" });
+  baseline.dispatch("change");
+
+  fake.current = other;
+  const picker = root.byTag("select")[0]!;
+  Object.assign(picker, { value: "other" });
+  picker.dispatch("change");
+  await settle();
+  root.byFid("seg-setup").click();
+  await settle();
+  assert.equal(root.byAttr("data-condition", "C").length, 0, "C is not offered to an experiment that never had it");
+  assert.equal(root.byAttr("data-condition", "D").length, 0);
+  root.byFid("seg-report").click();
+  await settle();
+  const options = root.byTag("select").flatMap((node) => node.byTag("option").map((o) => o.text()));
+  assert.equal(options.includes("D"), false, "the old baseline choice is gone");
+  await press(root, "Segarkan Laporan");
+  assert.deepEqual(call(fake, "report").at(-1)?.slice(1), ["other", "A"], "the report asks for a baseline that exists");
+  handle.destroy();
+});
+
+test("a trial can be inspected before the first report is built", async () => {
+  const fake = evalFake(evalState({
+    report: { summary: null, markdown: null, markdown_truncated: false },
+    plan: plan((item) => (item.trial === "pr-2.B.r1" ? { done: true, status: "passed", passed: true, finished_at: 5, has_raw: true } : {})),
+  }));
+  const { root, handle } = await connected(fake);
+  root.byFid("seg-report").click();
+  await settle();
+  assert.match(root.text(), /Belum ada laporan/);
+  root.byFid("eval:trial:pr-2.B.r1").click();
+  await settle();
+  assert.ok(root.byAttr("data-drawer", "pr-2.B.r1")[0], "the drawer opens without a report");
+  handle.destroy();
+});
+
+test("clearing the distiller model removes the old --model, and the token can be changed in place", async () => {
+  const cleared = withDistiller(conditions()["C"]!, "", false, REQUIRES);
+  assert.equal(cleared.learn?.[0]?.includes("--model"), false);
+  assert.equal(distillerOf(cleared).model, "");
+
+  const fake = evalFake();
+  const { root, handle } = await connected(fake);
+  await press(root, "Ganti token");
+  assert.equal(root.byAttr("type", "password").length, 1, "asks for a token again");
+  assert.equal(root.byTag("select").length, 0, "nothing of the old session is left on screen");
+  handle.destroy();
 });

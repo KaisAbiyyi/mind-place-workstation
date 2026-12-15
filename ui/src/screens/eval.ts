@@ -85,6 +85,7 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
   let inspected: { readonly trial: string; readonly detail: EvalTrialDetail | null; readonly failed: string | null } | null = null;
   let copyText: string | null = null;
   let distillerLoaded = false;
+  let batchLive: { readonly estimate: DomNode; readonly problem: DomNode; readonly run: DomNode } | null = null;
   const library = new Map<string, EvalCondition>();
   const distiller = new Map<string, number>();
   const drafts = new Map<string, string | boolean>();
@@ -100,18 +101,18 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
   const capture = (): void => {
     for (const { key, node, check } of fields) drafts.set(key, check ? Boolean(node.checked) : String(node.value ?? ""));
   };
-  const input = (key: string, type = "text", disabled = false, fid?: string): Field => {
+  const input = (key: string, type = "text", disabled = false, fid?: string, after?: () => void): Field => {
     const node = Object.assign(h("input", { attrs: { type, autocomplete: "off", ...(disabled ? { disabled: "" } : {}),
       ...(fid === undefined ? {} : { "data-fid": fid }) } }),
       { value: text(key), checked: false });
-    node.addEventListener("input", () => drafts.set(key, node.value));
+    node.addEventListener("input", () => { drafts.set(key, node.value); after?.(); });
     fields.push({ key, node, check: false });
     return node;
   };
-  const toggle = (key: string, disabled = false): Field => {
+  const toggle = (key: string, disabled = false, after?: () => void): Field => {
     const node = Object.assign(h("input", { attrs: { type: "checkbox", ...(disabled ? { disabled: "" } : {}) } }),
       { value: "", checked: flag(key) });
-    node.addEventListener("change", () => drafts.set(key, node.checked));
+    node.addEventListener("change", () => { drafts.set(key, node.checked); after?.(); });
     fields.push({ key, node, check: true });
     return node;
   };
@@ -200,12 +201,18 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
       const next = await api.state(token, id);
       if (dead || mine !== generation || selected !== id) return;
       remember(next);
+      const moved = state !== null && state.plan?.trials_done !== next.plan?.trials_done;
       if (state === null) seedSetup(next);
       state = next;
       const key = JSON.stringify(next);
       if (key !== signature) {
         signature = key;
         draw();
+      }
+      // More trials finished since the distiller tokens were summed: sum them again.
+      if (moved && distillerLoaded) {
+        distillerLoaded = false;
+        if (section === "report") void loadDistiller();
       }
       if (frozenHash === null && next.contracts.frozen !== null) {
         const files = next.contracts.frozen.files;
@@ -245,7 +252,12 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     copyText = null;
     shownTrials = TRIAL_PAGE;
     distiller.clear();
-    for (const key of [...drafts.keys()]) if (key.startsWith("setup.") || key.startsWith("cond.") || key.startsWith("batch.")) drafts.delete(key);
+    library.clear();
+    for (const key of [...drafts.keys()]) {
+      if (["setup.", "cond.", "batch.", "report.", "contract.", "dialog."].some((prefix) => key.startsWith(prefix))) drafts.delete(key);
+    }
+    // draw() captures the fields still on screen; those belong to the experiment being left.
+    fields = [];
     draw();
     if (id !== null) await refresh();
   }
@@ -409,9 +421,11 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     execute(async () => {
       const result = await api.checkContracts(token, id);
       if (dead) return;
-      checked = { gaps: result.gaps, without: result.without_contract };
+      // The daemon lists every task that has a contract, with `missing: []` when it is complete.
+      const gaps = result.gaps.filter((gap) => gap.missing.length > 0);
+      checked = { gaps, without: result.without_contract };
       draw("eval:check");
-      say(result.gaps.length === 0 && result.without_contract.length === 0 ? t("eval.contracts.complete") : "");
+      say(gaps.length === 0 && result.without_contract.length === 0 ? t("eval.contracts.complete") : "");
     });
   }
 
@@ -429,7 +443,7 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     });
   }
 
-  function currentFilter(): { conditions: Set<string>; replicates: Set<number>; max: number | null } {
+  function currentFilter(): { conditions: Set<string>; replicates: Set<number>; max: number | null; badMax: boolean } {
     const e = experimentOf();
     const names = e === null ? [] : orderedConditions(Object.keys(e.conditions));
     const conditions = new Set(names.filter((name) => !drafts.has(`batch.cond.${name}`) || flag(`batch.cond.${name}`)));
@@ -439,7 +453,48 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     }
     const raw = text("batch.max").trim();
     const max = raw === "" ? null : Number(raw);
-    return { conditions, replicates, max: max !== null && Number.isInteger(max) && max > 0 ? max : null };
+    const badMax = max !== null && !(Number.isInteger(max) && max > 0);
+    return { conditions, replicates, max: badMax ? null : max, badMax };
+  }
+
+  /**
+   * Why a run must not start under the current choices, or null. The daemon reads an empty
+   * `conditions` or `replicates` list as "everything", so an empty choice here must never be sent.
+   */
+  function batchProblem(plan: EvalState["plan"]): string | null {
+    const filter = currentFilter();
+    if (filter.badMax) return t("eval.batch.problem.max");
+    if (filter.conditions.size === 0 || filter.replicates.size === 0) return t("eval.batch.problem.empty");
+    if (runnable(plan, filter) === 0) return t("eval.batch.problem.none");
+    return null;
+  }
+
+  /** Keeps the estimate, the problem line and the run button in step with the choices, without a redraw. */
+  function syncBatch(): void {
+    const live = batchLive;
+    const current = state;
+    if (live === null || current === null) return;
+    const wanted = runnable(current.plan, currentFilter());
+    live.estimate.textContent = t("eval.batch.estimate", { count: wanted });
+    live.estimate.setAttribute("data-estimate", String(wanted));
+    const problem = batchProblem(current.plan);
+    live.problem.textContent = problem ?? "";
+    live.run.setAttribute("aria-disabled", problem === null ? "false" : "true");
+  }
+
+  /** The only way to the run dialog (button and usage-limit banner): refuses a choice that would misfire. */
+  function openRunDialog(): void {
+    capture();
+    const current = state;
+    if (current === null) return;
+    const problem = batchProblem(current.plan);
+    if (problem !== null) {
+      syncBatch();
+      say(problem);
+      return;
+    }
+    dialog = "run";
+    draw("eval:dialog-name");
   }
 
   function startRun(): void {
@@ -451,6 +506,14 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     // The daemon checks this too; refusing here keeps the click from even being sent.
     if (typed !== current.experiment.name) {
       say(t("eval.confirm.mismatch"));
+      return;
+    }
+    const problem = batchProblem(current.plan);
+    if (problem !== null) {
+      dialog = null;
+      drafts.delete("dialog.name");
+      draw("eval:run");
+      say(problem);
       return;
     }
     const filter = currentFilter();
@@ -630,6 +693,18 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
 
   // ------------------------------------------------------------ drawing: sections
 
+  /** A daemon that restarted has a new owner token: forget this one and ask again, in place. */
+  function changeToken(): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    generation += 1;
+    token = "";
+    connected = false;
+    experiments = [];
+    say("");
+    void selectExperiment(null);
+  }
+
   function picker(): DomNode {
     const options: [string, string][] = [["", t("eval.pick.none")],
       ...experiments.map((item): [string, string] => [item.id, item.name ?? item.id])];
@@ -647,6 +722,7 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     return card(env.dom, { title: t("eval.pick.title"), subtitle: t("eval.pick.lead"), level: "h3" },
       labelled(t("eval.pick.label"), select),
       act(t("eval.pick.reload"), "eval:reload", () => execute(async () => { await loadList(); draw("eval:reload"); }), "ghost"),
+      act(t("eval.connect.change"), "eval:token", changeToken, "ghost"),
       experiments.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.pick.empty")) : null,
       form);
   }
@@ -799,17 +875,21 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
     const filters = h("fieldset", { class: "mpw-action-checks" }, h("legend", {}, t("eval.batch.filter")),
       h("div", { class: "mpw-row-tags" }, ...names.map((name) => {
         drafts.set(`batch.cond.${name}`, filter.conditions.has(name));
-        return checkbox(t("eval.cond.label", { name }), toggle(`batch.cond.${name}`));
+        return checkbox(t("eval.cond.label", { name }), toggle(`batch.cond.${name}`, false, syncBatch));
       })),
       h("div", { class: "mpw-row-tags" }, ...Array.from({ length: e.replicates }, (_, index) => {
         const n = index + 1;
         drafts.set(`batch.rep.${n}`, filter.replicates.has(n));
-        return checkbox(t("eval.batch.replicate", { n }), toggle(`batch.rep.${n}`));
+        return checkbox(t("eval.batch.replicate", { n }), toggle(`batch.rep.${n}`, false, syncBatch));
       })),
-      labelled(t("eval.batch.max"), input("batch.max", "number"), t("eval.batch.maxHint")));
+      labelled(t("eval.batch.max"), input("batch.max", "number", false, undefined, syncBatch), t("eval.batch.maxHint")));
     const canRun = !running && current.ready;
-    const start = act(t("eval.batch.run"), "eval:run", () => { dialog = "run"; draw("eval:dialog-name"); }, "primary",
-      !canRun || wanted === 0 || state?.active_job != null);
+    const problem = batchProblem(plan);
+    const start = act(t("eval.batch.run"), "eval:run", openRunDialog, "primary", !canRun || state?.active_job != null);
+    start.setAttribute("aria-disabled", problem === null ? "false" : "true");
+    const estimate = h("p", { class: "mpw-meta", attrs: { "data-estimate": String(wanted) } }, t("eval.batch.estimate", { count: wanted }));
+    const problemLine = h("p", { class: "mpw-meta", attrs: { role: "status", "data-batch-problem": "true" } }, problem ?? "");
+    batchLive = { estimate, problem: problemLine, run: start };
     return [
       card(env.dom, { title: t("eval.batch.title"), subtitle: t("eval.batch.lead"), level: "h3" },
         otherJob(),
@@ -817,14 +897,14 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
           tone: "warn", title: t("eval.limit.title"),
           message: limit.resets === null ? t("eval.limit.bodyNoReset") : t("eval.limit.body", { resets: limit.resets }),
           actionLabel: t("eval.limit.resume"),
-          onAction: () => { dialog = "run"; draw("eval:dialog-name"); },
+          onAction: openRunDialog,
         }),
         current.ready ? null : h("p", { class: "mpw-meta" }, t("eval.setup.notReady", { reason: current.not_ready ?? "" })),
         facts, ...perCondition,
         h("meter", { class: "mpw-meter", attrs: { min: 0, max: Math.max(1, counts.total), value: counts.done, "aria-label": t("eval.batch.progress", { done: counts.done, total: counts.total }) } }),
         h("p", { class: "mpw-meta" }, t("eval.batch.progress", { done: counts.done, total: counts.total })),
         filters,
-        h("p", { class: "mpw-meta", attrs: { "data-estimate": String(wanted) } }, t("eval.batch.estimate", { count: wanted })),
+        estimate, problemLine,
         h("div", { class: "mpw-row-tags" }, start,
           runJob ? act(t("eval.batch.stop"), "eval:stop", stopAfterTrial) : null),
         jobPanel(["run"])),
@@ -851,7 +931,8 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
       summary === null ? null : act(t("eval.report.copy"), "eval:copy", () => copySummary(summary)));
     if (summary === null) {
       return [card(env.dom, { title: t("eval.report.title"), subtitle: t("eval.report.lead"), level: "h3" }, head,
-        emptyState(env.dom, { title: t("eval.report.empty.title"), body: t("eval.report.empty.body") }))];
+        emptyState(env.dom, { title: t("eval.report.empty.title"), body: t("eval.report.empty.body") })),
+      inspectionCard(current)];
     }
     const dec = decimal();
     const scopes = segmented<Scope>(env.dom, {
@@ -895,6 +976,26 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
           `${row.order} · ${row.task}`,
           ...names.map((name) => pct(row.points[name]?.cumulative ?? null)),
         ] as Child[]), t("eval.curve.data")));
+    return [
+      card(env.dom, { title: t("eval.report.title"), subtitle: t("eval.report.lead"), level: "h3" }, head,
+        copyText === null ? null : labelled(t("eval.report.copyBox"), Object.assign(h("textarea", { attrs: { rows: 6, readonly: "", "data-fid": "eval:copy-box" } }), { value: copyText })),
+        h("p", { class: "mpw-meta" }, t("eval.report.about", { model: summary.model, effort: summary.effort, baseline: summary.baseline, train: summary.train_tasks, held: summary.held_out_tasks })),
+        scopes,
+        h("h4", { class: "ui2-h3" }, t("eval.metrics.title")),
+        matrix([t("eval.metrics.condition"), t("eval.metrics.trials"), t("eval.metrics.pass"), t("eval.metrics.score"), t("eval.metrics.tokens"),
+          t("eval.metrics.duration"), t("eval.metrics.cost"), t("eval.metrics.setupTokens"), t("eval.metrics.distillerTokens")], metricRows, t("eval.metrics.title")),
+        h("h4", { class: "ui2-h3" }, t("eval.compare.title")),
+        compareRows.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.compare.empty"))
+          : matrix([t("eval.compare.pair"), t("eval.compare.tasks"), t("eval.compare.mcnemar"), t("eval.compare.ci"),
+            t("eval.compare.wTokens"), t("eval.compare.wDuration"), t("eval.compare.wScore")], compareRows, t("eval.compare.title")),
+        h("p", { class: "mpw-meta" }, t("eval.compare.note"))),
+      card(env.dom, { title: t("eval.curve.title"), subtitle: t("eval.curve.lead"), level: "h3" }, chart, curveTable),
+      inspectionCard(current),
+    ];
+  }
+
+  /** Trials with raw output can be opened as soon as they exist, report or not. */
+  function inspectionCard(current: EvalState): DomNode {
     const trials: readonly EvalPlanTrial[] = (current.plan?.trials ?? []).filter((trial) => trial.has_raw);
     const trialRows = trials.slice(0, shownTrials).map((trial) => listRow(env.dom, {
       title: t("eval.inspect.row", { task: trial.task, condition: trial.condition, n: trial.replicate }),
@@ -910,25 +1011,10 @@ export function evalStudio(initial: Env, api: EvalClient, options: EvalStudioOpt
       inspected.failed !== null ? h("p", { class: "mpw-error", attrs: { role: "alert" } }, t("eval.failure", { message: inspected.failed }))
         : inspected.detail === null ? h("p", { class: "mpw-loading", attrs: { role: "status" } }, t("eval.working"))
           : inspectBody(inspected.detail));
-    return [
-      card(env.dom, { title: t("eval.report.title"), subtitle: t("eval.report.lead"), level: "h3" }, head,
-        copyText === null ? null : labelled(t("eval.report.copyBox"), Object.assign(h("textarea", { attrs: { rows: 6, readonly: "", "data-fid": "eval:copy-box" } }), { value: copyText })),
-        h("p", { class: "mpw-meta" }, t("eval.report.about", { model: summary.model, effort: summary.effort, baseline: summary.baseline, train: summary.train_tasks, held: summary.held_out_tasks })),
-        scopes,
-        h("h4", { class: "ui2-h3" }, t("eval.metrics.title")),
-        matrix([t("eval.metrics.condition"), t("eval.metrics.trials"), t("eval.metrics.pass"), t("eval.metrics.score"), t("eval.metrics.tokens"),
-          t("eval.metrics.duration"), t("eval.metrics.cost"), t("eval.metrics.setupTokens"), t("eval.metrics.distillerTokens")], metricRows, t("eval.metrics.title")),
-        h("h4", { class: "ui2-h3" }, t("eval.compare.title")),
-        compareRows.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.compare.empty"))
-          : matrix([t("eval.compare.pair"), t("eval.compare.tasks"), t("eval.compare.mcnemar"), t("eval.compare.ci"),
-            t("eval.compare.wTokens"), t("eval.compare.wDuration"), t("eval.compare.wScore")], compareRows, t("eval.compare.title")),
-        h("p", { class: "mpw-meta" }, t("eval.compare.note"))),
-      card(env.dom, { title: t("eval.curve.title"), subtitle: t("eval.curve.lead"), level: "h3" }, chart, curveTable),
-      card(env.dom, { title: t("eval.inspect.list"), subtitle: t("eval.inspect.lead"), level: "h3" },
-        trialRows.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.inspect.empty")) : listCard(env.dom, trialRows, { "data-list": "eval-trials" }),
-        trials.length > shownTrials ? act(t("eval.inspect.more"), "eval:more", () => { shownTrials += TRIAL_PAGE; draw("eval:more"); }, "ghost") : null,
-        drawer),
-    ];
+    return card(env.dom, { title: t("eval.inspect.list"), subtitle: t("eval.inspect.lead"), level: "h3" },
+      trialRows.length === 0 ? h("p", { class: "mpw-meta" }, t("eval.inspect.empty")) : listCard(env.dom, trialRows, { "data-list": "eval-trials" }),
+      trials.length > shownTrials ? act(t("eval.inspect.more"), "eval:more", () => { shownTrials += TRIAL_PAGE; draw("eval:more"); }, "ghost") : null,
+      drawer);
   }
 
   function closeInspect(): void {

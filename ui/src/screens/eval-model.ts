@@ -81,6 +81,8 @@ export function withDistiller(
     if (model.trim() !== "") {
       if (at >= 0) next[at + 1] = model.trim();
       else next.push(MODEL, model.trim());
+    } else if (at >= 0) {
+      next.splice(at, 2);
     }
     const tier = next.indexOf(PROMOTER);
     if (planner && tier < 0) next.push(PROMOTER, "planner");
