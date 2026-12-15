@@ -1,0 +1,113 @@
+/* Picker page only; the Workstation itself is the Mind Place UI2 content served by the daemon. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1a1a1a;
+  --muted: #5f6368;
+  --line: #d4d4d8;
+  --accent: #1f2937;
+  --accent-fg: #ffffff;
+  --error: #b42318;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111214;
+    --fg: #ececec;
+    --muted: #9aa0a6;
+    --line: #34363a;
+    --accent: #ececec;
+    --accent-fg: #111214;
+    --error: #f97066;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 system-ui, "Segoe UI", sans-serif;
+}
+
+.shell {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+#status {
+  margin: 0 0 24px;
+  color: var(--muted);
+}
+
+#status[data-state="error"] {
+  color: var(--error);
+}
+
+.shell-form {
+  display: grid;
+  gap: 20px;
+}
+
+.shell-field {
+  display: grid;
+  gap: 6px;
+}
+
+.shell-field small {
+  color: var(--muted);
+}
+
+.shell-row {
+  display: flex;
+  gap: 8px;
+}
+
+input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.shell-primary {
+  justify-self: start;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.shell-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

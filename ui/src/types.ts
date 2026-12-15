@@ -328,6 +328,12 @@ export interface MountOptions {
   readonly embedded?: boolean;
   /** Default `"id"`. */
   readonly locale?: Locale;
+  /**
+   * The operator credential, supplied by a trusted host (the desktop app) so it is never typed.
+   * It is asked for each time a screen connects, kept only in that screen's memory, and never
+   * shown, stored or put in an address. Without it each operator screen asks for the token.
+   */
+  readonly credential?: () => Promise<string>;
   /** Replaces single messages by key, per locale, so a host can supply its own wording. */
   readonly messages?: Readonly<Partial<Record<Locale, Readonly<Record<string, string>>>>>;
 }

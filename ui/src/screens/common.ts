@@ -21,6 +21,8 @@ export interface Env {
   readonly nav: Nav;
   /** Names a project for display; falls back to its id. */
   projectName(id: string): string;
+  /** The host-supplied operator credential (see `MountOptions.credential`); absent when typed. */
+  readonly credential?: () => Promise<string>;
 }
 
 /** A page heading the app moves focus to after navigating. */

@@ -1,7 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal desktop window capability for the empty MPW Tauri 2 shell.",
+  "description": "The local folder-picker page of the MPW shell: its own commands only, no window, file or shell access.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "allow-app-state",
+    "allow-choose-folder",
+    "allow-start-workstation",
+    "allow-stop-workstation"
+  ]
 }

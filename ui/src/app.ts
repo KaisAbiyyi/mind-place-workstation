@@ -353,7 +353,14 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   }
 
   function env(): Env {
-    return { dom, i18n, now: clock(), nav, projectName };
+    return {
+      dom,
+      i18n,
+      now: clock(),
+      nav,
+      projectName,
+      ...(options.credential === undefined ? {} : { credential: options.credential }),
+    };
   }
 
   function tabButton(
