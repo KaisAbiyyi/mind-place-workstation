@@ -9,6 +9,7 @@ import { renderRules, rulesIntro, type RulesState } from "./screens/rules.ts";
 import { notFound, renderTask } from "./screens/task.ts";
 import { taskActions } from "./screens/actions.ts";
 import { projectChat } from "./screens/chat.ts";
+import { evalStudio } from "./screens/eval.ts";
 import type {
   DaemonClient,
   HomeView,
@@ -24,6 +25,7 @@ import type {
 
 const PAGE_SIZE = 5;
 const DEFAULT_REFRESH_MS = 15_000;
+const DEFAULT_EVAL_POLL_MS = 2_000;
 
 type ProjectTab = "tasks" | "rules";
 
@@ -31,6 +33,7 @@ type ProjectTab = "tasks" | "rules";
 type View =
   | { readonly name: "home" }
   | { readonly name: "projects" }
+  | { readonly name: "eval" }
   | { readonly name: "project"; readonly id: string; readonly tab: ProjectTab }
   | { readonly name: "task"; readonly project: string; readonly key: string };
 
@@ -87,6 +90,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
   let timer: ReturnType<typeof setInterval> | undefined;
   let actions: ReturnType<typeof taskActions> | undefined;
   let chat: ReturnType<typeof projectChat> | undefined;
+  /** Kept across tab switches: the credential and the open drafts live in it. */
+  let evaluation: ReturnType<typeof evalStudio> | undefined;
   /** The element that opened the next view, per view, so going back returns focus to it. */
   const triggers = new Map<string, string>();
   const names = new Map<string, string>();
@@ -170,7 +175,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     void load();
   }
 
-  function switchTab(next: "home" | "projects"): void {
+  function switchTab(next: "home" | "projects" | "eval"): void {
     if (view.name === next) {
       return;
     }
@@ -231,6 +236,12 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     loading = true;
     let next = "";
     try {
+      if (wanted.name === "eval") {
+        // The screen loads its own data, with the operator's credential.
+        loading = false;
+        failure = null;
+        return;
+      }
       if (wanted.name === "home" || wanted.name === "projects") {
         const value = await client.home();
         if (disposed || mine !== generation) {
@@ -446,6 +457,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
 
   function isReady(): boolean {
     switch (view.name) {
+      case "eval":
+        return true;
       case "home":
       case "projects":
         return home !== null;
@@ -462,6 +475,14 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       return failure === null
         ? [h("p", { class: "mpw-loading", attrs: { role: "status" } }, loading ? i18n.t("state.loading") : "")]
         : [];
+    }
+    if (view.name === "eval") {
+      const api = client.operator?.eval;
+      if (api === undefined) {
+        return [emptyState(dom, { title: i18n.t("eval.noClient.title"), body: i18n.t("eval.noClient.body") })];
+      }
+      evaluation ??= evalStudio(e, api, { pollMs: options.evalPollMs ?? DEFAULT_EVAL_POLL_MS, activeElement: () => doc.activeElement });
+      return [evaluation.node];
     }
     if (view.name === "home" && home !== null) {
       return renderHome(e, home);
@@ -529,8 +550,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     }
     const keepFid = activeFid();
     const active = doc.activeElement;
-    const top = view.name === "home" || view.name === "projects";
-    const section = view.name === "home" ? "home" : "projects";
+    const top = view.name === "home" || view.name === "projects" || view.name === "eval";
+    const section = view.name === "home" ? "home" : view.name === "eval" ? "eval" : "projects";
     const chrome = [
       embedded
         ? null
@@ -540,6 +561,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
         [
           { id: "tab:home", label: i18n.t("nav.home"), selected: section === "home", select: () => switchTab("home") },
           { id: "tab:projects", label: i18n.t("nav.projects"), selected: section === "projects", select: () => switchTab("projects") },
+          { id: "tab:eval", label: i18n.t("nav.eval"), selected: section === "eval", select: () => switchTab("eval") },
         ],
         "mpw-tab",
       ),
@@ -585,6 +607,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     disposed = true;
     actions?.destroy();
     chat?.destroy();
+    evaluation?.destroy();
     generation += 1;
     if (timer !== undefined) {
       clearInterval(timer);
@@ -607,6 +630,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       chat = undefined;
       i18n = createTranslator(locale, options.messages);
       pending = { kind: "keep" };
+      evaluation?.rebind(env());
       render();
     },
   };

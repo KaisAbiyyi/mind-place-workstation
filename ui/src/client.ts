@@ -1,6 +1,10 @@
 import type {
   DaemonClient,
   DaemonHealth,
+  EvalClient,
+  EvalExperimentSummary,
+  EvalState,
+  EvalTrialDetail,
   HomeView,
   LaneName,
   LanePage,
@@ -64,7 +68,30 @@ export function createHttpDaemonClient(
     return (await response.json()) as T;
   }
 
+  const exp = (name: string): string => `exp=${encodeURIComponent(name)}`;
+  const evalClient: EvalClient = {
+    experiments: async (token) =>
+      (await getJson<{ experiments: readonly EvalExperimentSummary[] }>("/v1/operator/eval/experiments", token)).experiments,
+    state: (token, name) => getJson<EvalState>(`/v1/operator/eval/state?${exp(name)}`, token),
+    contracts: (token, name) => getJson(`/v1/operator/eval/contracts?${exp(name)}`, token),
+    trial: (token, name, trial) =>
+      getJson<EvalTrialDetail>(`/v1/operator/eval/trial?${exp(name)}&trial=${encodeURIComponent(trial)}`, token),
+    init: (token, request) => getJson("/v1/operator/eval/init", token, request),
+    build: (token, name, limit) =>
+      getJson("/v1/operator/eval/build", token, { exp: name, ...(limit === undefined ? {} : { limit }) }),
+    saveContract: (token, name, task, text) => getJson("/v1/operator/eval/contracts/save", token, { exp: name, task, text }),
+    importContracts: (token, name, contracts) => getJson("/v1/operator/eval/contracts/import", token, { exp: name, contracts }),
+    checkContracts: (token, name) => getJson("/v1/operator/eval/contracts/check", token, { exp: name }),
+    freezeContracts: (token, name) => getJson("/v1/operator/eval/contracts/freeze", token, { exp: name }),
+    validate: (token, name) => getJson("/v1/operator/eval/validate", token, { exp: name }),
+    run: (token, request) => getJson("/v1/operator/eval/run", token, request),
+    cancel: (token, name) => getJson("/v1/operator/eval/cancel", token, { exp: name }),
+    report: (token, name, baseline) =>
+      getJson("/v1/operator/eval/report", token, { exp: name, ...(baseline === undefined ? {} : { baseline }) }),
+  };
+
   const operator: OperatorClient = {
+    eval: evalClient,
     chat: {
       providers: (token) => getJson("/v1/operator/chat", token),
       start: (token, request) => getJson("/v1/operator/chat", token, request),
