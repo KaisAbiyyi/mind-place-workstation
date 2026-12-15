@@ -1,3 +1,4 @@
+import { EVAL_EN, EVAL_ID } from "./i18n-eval.ts";
 import type { Locale } from "./types.ts";
 
 /**
@@ -274,6 +275,8 @@ const ID = {
   "time.day": "{n} hr",
   "time.dayHour": "{d} hr {h} jam",
   "time.waiting": "menunggu {age}",
+
+  ...EVAL_ID,
 } as const;
 
 type FullKey = keyof typeof ID;
@@ -547,6 +550,8 @@ const EN: Record<FullKey, string> = {
   "time.day": "{n} d",
   "time.dayHour": "{d} d {h} h",
   "time.waiting": "waiting {age}",
+
+  ...EVAL_EN,
 };
 
 export const CATALOGS: Readonly<Record<Locale, Readonly<Record<string, string>>>> = { id: ID, en: EN };

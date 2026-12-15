@@ -262,6 +262,8 @@ export interface OperatorTask {
 
 export interface OperatorClient {
   readonly chat?: ProjectChatClient;
+  /** The evaluation operator API (`/v1/operator/eval/*`, `MPW-WP22`). */
+  readonly eval?: EvalClient;
   task(token: string, key: string): Promise<OperatorTask>;
   pace(token: string): Promise<readonly PaceWarning[]>;
   dispatch(token: string, request: TaskDispatch): Promise<{ readonly dispatch: string; readonly prompt: string | null; readonly pace_warnings: readonly PaceWarning[] }>;
@@ -317,6 +319,8 @@ export interface MountOptions {
   readonly now?: () => number;
   /** How often the open view refreshes, in milliseconds; `0` turns it off. Default 15000. */
   readonly refreshMs?: number;
+  /** How often the Evaluation screen looks again at a running job, in milliseconds. Default 2000. */
+  readonly evalPollMs?: number;
   /**
    * Content only: no sidebar, top bar, search, theme button or destination title (the host
    * shell owns them). Default `true`. `false` adds a small standalone header.
@@ -326,4 +330,249 @@ export interface MountOptions {
   readonly locale?: Locale;
   /** Replaces single messages by key, per locale, so a host can supply its own wording. */
   readonly messages?: Readonly<Partial<Record<Locale, Readonly<Record<string, string>>>>>;
+}
+
+// ------------------------------------------------------------ evaluation (MPW-WP22 / MPW-WP23)
+
+export type EvalProvider = "claude" | "codex" | "agy";
+export type EvalSplit = "train" | "held_out";
+export type EvalJobKind = "validate" | "run";
+export type EvalJobStatus = "running" | "done" | "cancelled" | "failed";
+export type EvalTrialStatus = "passed" | "failed" | "agent_timeout" | "setup_error";
+export type EvalApiErrorKind = "usage_limit" | "rate_limit" | "server" | "auth" | "other";
+
+export interface EvalCondition {
+  readonly description: string;
+  readonly strip_static_rules?: boolean;
+  readonly prepare?: readonly (readonly string[])[];
+  readonly reset?: readonly (readonly string[])[];
+  readonly learn?: readonly (readonly string[])[];
+  readonly requires?: string | null;
+}
+
+/** `experiment.json`. Fields the screen does not edit travel through unchanged. */
+export interface EvalExperiment {
+  readonly schema: number;
+  readonly name: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly provider: EvalProvider;
+  readonly replicates: number;
+  readonly seed: string;
+  readonly held_out_percent: number;
+  readonly mpw_project: string | null;
+  readonly env: Readonly<Record<string, string>>;
+  readonly conditions: Readonly<Record<string, EvalCondition>>;
+}
+
+export interface EvalExperimentSummary {
+  readonly id: string;
+  readonly name: string | null;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly ready: boolean;
+  readonly error: string | null;
+  readonly locked: boolean;
+  readonly contracts_frozen: boolean;
+  readonly trials_recorded: number;
+  readonly job: EvalJobStatus | null;
+}
+
+export interface EvalJob {
+  readonly kind: EvalJobKind;
+  readonly status: EvalJobStatus;
+  readonly started_at: number;
+  readonly finished_at: number | null;
+  readonly log: readonly string[];
+  readonly result: Readonly<Record<string, unknown>> | null;
+  readonly error: string | null;
+  readonly error_code: string | null;
+}
+
+export interface EvalTask {
+  readonly id: string;
+  readonly pr: number;
+  readonly title: string;
+  readonly order: number;
+  readonly split: EvalSplit;
+  readonly validation?: { readonly fails_before: boolean; readonly passes_after: boolean } | null;
+}
+
+export interface EvalApiError {
+  readonly kind: EvalApiErrorKind;
+  readonly status: number | null;
+  readonly detail: string;
+  readonly resets: string | null;
+}
+
+export interface EvalPlanTrial {
+  readonly trial: string;
+  readonly task: string;
+  readonly condition: string;
+  readonly replicate: number;
+  readonly split: EvalSplit;
+  readonly status: EvalTrialStatus | null;
+  readonly passed: boolean | null;
+  readonly api_error: EvalApiError | null;
+  readonly note: string | null;
+  readonly finished_at: number | null;
+  readonly has_raw: boolean;
+  readonly done: boolean;
+  readonly blocked: string | null;
+}
+
+export interface EvalPlan {
+  readonly trials_done: number;
+  readonly planned_per_condition: Readonly<Record<string, number>>;
+  readonly blocked: Readonly<Record<string, string>>;
+  readonly trials: readonly EvalPlanTrial[];
+}
+
+export interface EvalContractLock {
+  readonly frozen_at: number;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export interface EvalInterval {
+  readonly mean: number;
+  readonly low: number;
+  readonly high: number;
+  readonly resamples: number;
+}
+
+export interface EvalPaired {
+  readonly n: number;
+  readonly median_baseline: number | null;
+  readonly median_other: number | null;
+  readonly wilcoxon: { readonly n: number; readonly p_value: number; readonly method: string };
+  readonly difference: EvalInterval | null;
+}
+
+export interface EvalComparison {
+  readonly baseline: string;
+  readonly condition: string;
+  readonly scope: "all" | "train" | "held_out";
+  readonly tasks: number;
+  readonly mcnemar: { readonly only_first: number; readonly only_second: number; readonly p_value: number; readonly method: string };
+  readonly pass_rate_difference: EvalInterval | null;
+  readonly tokens: EvalPaired;
+  readonly duration_s: EvalPaired;
+  readonly partial_score: EvalPaired;
+}
+
+export interface EvalMetrics {
+  readonly condition: string;
+  readonly scope: "all" | "train" | "held_out";
+  readonly trials: number;
+  readonly pass_rate: number | null;
+  readonly median_tokens: number | null;
+  readonly median_duration_s: number | null;
+  readonly median_cost_usd: number | null;
+  readonly mean_partial_score: number | null;
+  readonly scored: number;
+}
+
+export interface EvalCoverage {
+  readonly condition: string;
+  readonly description: string;
+  readonly blocked: string | null;
+  readonly planned: number;
+  readonly trials: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly timed_out: number;
+  readonly setup_errors: number;
+  readonly setup_error_tokens: number;
+}
+
+export interface EvalCurveRow {
+  readonly order: number;
+  readonly task: string;
+  readonly split: EvalSplit;
+  readonly points: Readonly<Record<string, { readonly position: number; readonly rate: number; readonly cumulative: number }>>;
+}
+
+/** `summary.json`. */
+export interface EvalReport {
+  readonly experiment: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly baseline: string;
+  readonly replicates: number;
+  readonly train_tasks: number;
+  readonly held_out_tasks: number;
+  readonly coverage: readonly EvalCoverage[];
+  readonly metrics: readonly EvalMetrics[];
+  readonly comparisons: readonly EvalComparison[];
+  readonly curve: readonly EvalCurveRow[];
+}
+
+export interface EvalState {
+  readonly experiment: EvalExperiment;
+  readonly ready: boolean;
+  readonly not_ready: string | null;
+  readonly work_dir: string | null;
+  readonly work_dir_error: string | null;
+  readonly taskset: { readonly tasks: readonly EvalTask[] } | null;
+  readonly contracts: {
+    readonly drafts: readonly string[];
+    readonly frozen: EvalContractLock | null;
+    readonly frozen_flag: boolean;
+    readonly verified: boolean;
+    readonly error: string | null;
+  };
+  readonly meta: { readonly model: string; readonly effort: string; readonly started_at: number } | null;
+  readonly plan: EvalPlan | null;
+  readonly report: {
+    readonly summary: EvalReport | null;
+    readonly markdown: string | null;
+    readonly markdown_truncated: boolean;
+  };
+  readonly job: EvalJob | null;
+  readonly active_job: { readonly kind: EvalJobKind; readonly experiment: string } | null;
+}
+
+export interface EvalTrialDetail {
+  readonly trial: string;
+  readonly lessons: {
+    readonly total_tokens?: number | null;
+    readonly model?: string;
+    readonly candidates?: readonly unknown[];
+    readonly promoted?: readonly string[];
+  } | null;
+  readonly change_patch: { readonly preview: string | null; readonly truncated: boolean };
+  readonly files: readonly string[];
+}
+
+export interface EvalRunRequest {
+  readonly exp: string;
+  readonly confirm_name: string;
+  readonly max_trials?: number;
+  readonly conditions?: readonly string[];
+  readonly replicates?: readonly number[];
+}
+
+/** One method per `/v1/operator/eval/*` route. Only `run` spends model quota. */
+export interface EvalClient {
+  experiments(token: string): Promise<readonly EvalExperimentSummary[]>;
+  state(token: string, exp: string): Promise<EvalState>;
+  contracts(token: string, exp: string): Promise<{ readonly contracts: Readonly<Record<string, string>>; readonly frozen: EvalContractLock | null }>;
+  trial(token: string, exp: string, trial: string): Promise<EvalTrialDetail>;
+  init(token: string, request: {
+    readonly exp: string;
+    readonly repo?: string;
+    readonly experiment?: EvalExperiment;
+    readonly work_dir?: string;
+  }): Promise<{ readonly experiment: EvalExperiment; readonly work_dir: string | null; readonly ready: boolean; readonly not_ready: string | null }>;
+  build(token: string, exp: string, limit?: number): Promise<{ readonly tasks: number; readonly train: number; readonly held_out: number; readonly excluded: readonly unknown[] }>;
+  saveContract(token: string, exp: string, task: string, text: string): Promise<unknown>;
+  importContracts(token: string, exp: string, contracts: Readonly<Record<string, string>>): Promise<{ readonly imported: number }>;
+  checkContracts(token: string, exp: string): Promise<{ readonly gaps: readonly { readonly task: string; readonly missing: readonly string[] }[]; readonly without_contract: readonly string[] }>;
+  freezeContracts(token: string, exp: string): Promise<{ readonly hash: string; readonly files: Readonly<Record<string, string>> }>;
+  validate(token: string, exp: string): Promise<unknown>;
+  run(token: string, request: EvalRunRequest): Promise<unknown>;
+  cancel(token: string, exp: string): Promise<unknown>;
+  report(token: string, exp: string, baseline?: string): Promise<{ readonly trials: number; readonly markdown: string; readonly summary: EvalReport | null }>;
 }

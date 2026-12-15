@@ -125,10 +125,10 @@ test("text from the log is shown as text and never becomes markup", async () => 
 
 // ------------------------------------------------------------ navigation
 
-test("Beranda and Proyek are tabs; Proyek lists the projects", async () => {
+test("Beranda, Proyek and Evaluasi are tabs; Proyek lists the projects", async () => {
   const { root } = await mounted();
   const tabs = root.byAttr("role", "tab");
-  assert.deepEqual(tabs.map((tab) => tab.text()), ["Beranda", "Proyek"]);
+  assert.deepEqual(tabs.map((tab) => tab.text()), ["Beranda", "Proyek", "Evaluasi"]);
   assert.equal(tabs[0]?.attributes["aria-selected"], "true");
   assert.equal(tabs[0]?.attributes["tabindex"], "0");
   assert.equal(tabs[1]?.attributes["tabindex"], "-1");

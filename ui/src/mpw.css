@@ -633,6 +633,110 @@
   font-size: var(--t-xs);
 }
 
+/* Evaluation screen (MPW-WP23) */
+
+.mpw-eval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.mpw-eval [aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mpw-scroll {
+  overflow-x: auto;
+}
+
+.mpw-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-sm);
+}
+
+.mpw-table th,
+.mpw-table td {
+  padding: var(--s2) var(--s3);
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.mpw-table thead th {
+  color: var(--fg-2);
+  font-weight: var(--w-medium);
+}
+
+.mpw-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.mpw-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+
+.mpw-curve__axis {
+  stroke: var(--line-strong);
+  stroke-width: var(--hairline);
+}
+
+.mpw-curve__line {
+  stroke-width: var(--ring-w);
+  stroke-linejoin: round;
+}
+
+.mpw-curve__line--0,
+.mpw-curve__key--0 {
+  stroke: var(--accent);
+  border-color: var(--accent);
+}
+
+.mpw-curve__line--1,
+.mpw-curve__key--1 {
+  stroke: var(--ok);
+  border-color: var(--ok);
+}
+
+.mpw-curve__line--2,
+.mpw-curve__key--2 {
+  stroke: var(--danger);
+  border-color: var(--danger);
+}
+
+.mpw-curve__line--3,
+.mpw-curve__key--3 {
+  stroke: var(--warn-fg);
+  border-color: var(--warn-fg);
+}
+
+/* Different dashes as well as different colours, so the lines do not rely on colour alone. */
+.mpw-curve__line--1 {
+  stroke-dasharray: var(--s2) var(--s1);
+}
+
+.mpw-curve__line--2 {
+  stroke-dasharray: var(--s1);
+}
+
+.mpw-curve__line--3 {
+  stroke-dasharray: var(--s3) var(--s1) var(--s1) var(--s1);
+}
+
+.mpw-curve__key {
+  padding-bottom: var(--s1);
+  border-bottom: var(--ring-w) solid;
+  font-size: var(--t-sm);
+}
+
 /* Narrow containers: one column */
 
 @container (max-width: 900px) {
