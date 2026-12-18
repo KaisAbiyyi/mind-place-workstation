@@ -1,4 +1,5 @@
-//! The small local configuration: which project folder and which evaluation data root to use.
+//! The small local configuration: which data folder (`MPW_HOME`) and which evaluation data root
+//! to use. The projects themselves are on the daemon's own list in the data folder.
 //!
 //! It lives in one JSON file in the app's config folder, so the owner picks the folders once
 //! with the native dialog and never types a path. Nothing secret is stored here.
@@ -9,16 +10,22 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "config.json";
+/// The name of the data folder, where this app makes one.
+const HOME_NAME: &str = "MindPlaceWorkstation";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 
-/// The owner's folder choices. Both are optional until chosen.
+/// The owner's folder choices. All are optional.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Config {
-    /// The project folder the daemon serves (a git repository).
+    /// The one project of a WP24 setup. It goes to the daemon's list once and is then dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<PathBuf>,
-    /// Where evaluation experiments live. `None` leaves the daemon's default
-    /// (`<project>/.mindplace/eval`).
+    /// Where evaluation experiments live. `None` leaves the daemon's default (`<home>/eval`).
+    #[serde(default)]
     pub eval_root: Option<PathBuf>,
+    /// The data folder (`MPW_HOME`). `None` is [`default_home`].
+    #[serde(default)]
+    pub home: Option<PathBuf>,
 }
 
 impl Config {
@@ -57,36 +64,74 @@ impl Config {
     }
 }
 
-/// Checks a project folder choice and returns it as an absolute path.
-///
-/// The daemon refuses a folder without `.mindplace/log`. It also writes the owner credential only
-/// into a real `.git` folder, and the app needs that credential, so a folder without either cannot
-/// work and is refused here with a clear reason.
-pub fn validate_project(path: &Path) -> Result<PathBuf, String> {
-    if path.as_os_str().is_empty() {
-        return Err("choose a project folder".into());
+impl Config {
+    /// The project of a WP24 setup that the daemon should put on its list, if its folder is
+    /// there. Experiments kept inside that project stay where they are: their folder becomes
+    /// an explicit choice.
+    pub fn take_over(&mut self) -> Option<PathBuf> {
+        let project = self.project.clone().filter(|path| path.is_dir())?;
+        if self.eval_root.is_none() {
+            self.eval_root =
+                Some(project.join(".mindplace").join("eval")).filter(|path| path.is_dir());
+        }
+        Some(project)
     }
-    let absolute = absolute_dir(path, "project folder")?;
-    if !absolute.join(".git").is_dir() {
-        return Err(format!(
-            "{} is not a git repository root (no .git folder); choose the project's own folder",
-            absolute.display()
-        ));
+}
+
+/// `%LOCALAPPDATA%\MindPlaceWorkstation`, or the XDG data folder: the daemon's own default.
+pub fn default_home() -> Result<PathBuf, String> {
+    let variable = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if cfg!(windows) {
+        variable("LOCALAPPDATA").map(|base| base.join(HOME_NAME))
+    } else {
+        variable("XDG_DATA_HOME")
+            .or_else(|| variable("HOME").map(|home| home.join(".local").join("share")))
+            .map(|base| base.join("mindplace-workstation"))
     }
-    if !absolute.join(".mindplace").join("log").is_dir() {
+    .ok_or_else(|| "no folder for the data of Mind Place Workstation".into())
+}
+
+/// Checks a data folder choice. It may not exist yet, and it must not be inside a project.
+pub fn validate_home(path: &Path) -> Result<PathBuf, String> {
+    let absolute = validate_folder(path, "data folder")?;
+    if absolute
+        .ancestors()
+        .any(|dir| dir.join(".git").exists() || dir.join(".mindplace").join("log").is_dir())
+    {
         return Err(format!(
-            "{} is not an MPW project (no .mindplace/log folder); choose the folder the daemon should serve",
+            "{} is inside a project or repository; choose a folder outside it",
             absolute.display()
         ));
     }
     Ok(absolute)
 }
 
+/// The data folder for a folder picked in the dialog: the folder itself when it is empty or
+/// already holds this app's data, else a new folder in it, so nothing is mixed with other files.
+pub fn home_in(picked: &Path) -> Result<PathBuf, String> {
+    let absolute = absolute_dir(picked, "data folder")?;
+    let ours = absolute.join("daemon").is_dir() && absolute.join("agents").is_dir();
+    let empty = fs::read_dir(&absolute).is_ok_and(|mut entries| entries.next().is_none());
+    validate_home(&if ours || empty {
+        absolute
+    } else {
+        absolute.join(HOME_NAME)
+    })
+}
+
 /// Checks an evaluation data root choice. It may not exist yet (the daemon creates it), but if
 /// it does it must be a folder.
 pub fn validate_eval_root(path: &Path) -> Result<PathBuf, String> {
-    let absolute = std::path::absolute(path)
-        .map_err(|err| format!("evaluation folder {}: {err}", path.display()))?;
+    validate_folder(path, "evaluation folder")
+}
+
+fn validate_folder(path: &Path, what: &str) -> Result<PathBuf, String> {
+    let absolute =
+        std::path::absolute(path).map_err(|err| format!("{what} {}: {err}", path.display()))?;
     if absolute.exists() && !absolute.is_dir() {
         return Err(format!("{} is not a folder", absolute.display()));
     }
@@ -128,12 +173,13 @@ mod tests {
         let config = Config {
             project: Some(PathBuf::from("D:/work/project")),
             eval_root: Some(PathBuf::from("D:/work/eval")),
+            home: Some(PathBuf::from("D:/work/home")),
         };
         config.save(&nested).expect("save");
         assert_eq!(Config::load(&nested), Ok(config));
         let next = Config {
-            project: Some(PathBuf::from("D:/other")),
-            eval_root: None,
+            home: Some(PathBuf::from("D:/other")),
+            ..Config::default()
         };
         next.save(&nested).expect("save again");
         assert_eq!(Config::load(&nested), Ok(next));
@@ -154,23 +200,42 @@ mod tests {
     }
 
     #[test]
-    fn project_must_be_a_git_root() {
+    fn a_wp24_config_hands_its_project_over_once() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(validate_project(Path::new("")).is_err());
-        assert!(validate_project(&dir.path().join("missing")).is_err());
-        let err = validate_project(dir.path()).unwrap_err();
-        assert!(err.contains("not a git repository"), "{err}");
-        // A `.git` file (a linked worktree) does not carry the daemon's owner credential.
-        fs::write(dir.path().join(".git"), b"gitdir: elsewhere").expect("write");
-        assert!(validate_project(dir.path()).is_err());
-        fs::remove_file(dir.path().join(".git")).expect("remove");
-        fs::create_dir(dir.path().join(".git")).expect("mkdir");
-        let err = validate_project(dir.path()).unwrap_err();
-        assert!(err.contains("not an MPW project"), "{err}");
-        fs::create_dir_all(dir.path().join(".mindplace/log")).expect("mkdir");
-        let ok = validate_project(dir.path()).expect("git root");
-        assert!(ok.is_absolute());
-        assert!(!ok.to_string_lossy().starts_with(r"\\?\"));
+        let project = dir.path().join("project");
+        // The file exactly as WP24 wrote it.
+        let old = serde_json::json!({ "project": project, "eval_root": null });
+        fs::write(dir.path().join(FILE_NAME), old.to_string()).expect("write");
+        let mut config = Config::load(dir.path()).expect("an old file still loads");
+        assert_eq!(config.home, None);
+        // A folder that is not there now is kept for later, not lost.
+        assert_eq!(config.take_over(), None);
+        assert!(config.project.is_some());
+        fs::create_dir_all(project.join(".mindplace/eval")).expect("mkdir");
+        assert_eq!(config.take_over(), Some(project.clone()));
+        assert_eq!(config.eval_root, Some(project.join(".mindplace/eval")));
+        config.project = None;
+        config.save(dir.path()).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE_NAME)).expect("read");
+        assert!(!text.contains("\"project\""), "{text}");
+    }
+
+    #[test]
+    fn the_data_folder_is_never_mixed_with_other_files_or_put_in_a_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = clean(fs::canonicalize(dir.path()).expect("canonical"));
+        assert_eq!(home_in(dir.path()), Ok(root.clone()), "an empty folder");
+        fs::write(dir.path().join("letter.txt"), b"mine").expect("write");
+        assert_eq!(home_in(dir.path()), Ok(root.join(HOME_NAME)));
+        let ours = dir.path().join("ours");
+        fs::create_dir_all(ours.join("daemon")).expect("mkdir");
+        fs::create_dir_all(ours.join("agents")).expect("mkdir");
+        assert_eq!(home_in(&ours), Ok(root.join("ours")));
+        fs::create_dir_all(dir.path().join("repo/.git")).expect("mkdir");
+        fs::create_dir_all(dir.path().join("repo/sub")).expect("mkdir");
+        assert!(home_in(&dir.path().join("repo/sub")).is_err());
+        assert!(home_in(&dir.path().join("missing")).is_err());
+        assert!(default_home().expect("a default").is_absolute());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import type { DomNode } from "../dom.ts";
 import { codeOf } from "../format.ts";
-import { banner, card, listCard, listRow, segmented, tag, technicalDetails } from "../kit/primitives.ts";
+import { banner, button, card, listCard, listRow, segmented, tag, technicalDetails } from "../kit/primitives.ts";
 import type { ChainEntry, ProjectView, RoleBudget, RuleBudget } from "../types.ts";
 import { fid, type Env } from "./common.ts";
 
@@ -24,6 +24,19 @@ export function labelOf(chain: readonly ChainEntry[], key: string): string {
   return entry === undefined ? codeOf(key) : entryLabel(entry);
 }
 
+/**
+ * The number of a version: a replacement is a record of its own, so its own revision starts at
+ * one again. It counts on from the longest line of versions it replaces.
+ */
+export function versionOf(chain: readonly ChainEntry[], entry: ChainEntry, seen: readonly string[] = []): number {
+  const older = entry.supersedes
+    .filter((key) => key !== entry.key && !seen.includes(key))
+    .map((key) => chain.find((item) => item.key === key))
+    .filter((item): item is ChainEntry => item !== undefined)
+    .map((item) => versionOf(chain, item, [...seen, entry.key]));
+  return entry.rev + Math.max(0, ...older);
+}
+
 /** The newest rule in effect: what the project page says changed last. */
 export function chainSummary(chain: readonly ChainEntry[]): { label: string; title: string } | null {
   const entry = chain.find((item) => item.effective);
@@ -40,6 +53,8 @@ function stateKey(entry: ChainEntry): "rules.state.retired" | "rules.state.effec
 export interface RulesHandlers {
   setMode(mode: ChainMode): void;
   select(key: string): void;
+  /** Present when rules can be written here. */
+  readonly editor?: { readonly node: DomNode; edit(entry: ChainEntry): void };
 }
 
 function chainList(env: Env, chain: readonly ChainEntry[], selected: string | null, handlers: RulesHandlers): DomNode {
@@ -48,7 +63,7 @@ function chainList(env: Env, chain: readonly ChainEntry[], selected: string | nu
     listRow(env.dom, {
       title: `${entryLabel(entry)}  ${entry.title}`,
       meta: [
-        i18n.t("rules.version", { rev: entry.rev }),
+        i18n.t("rules.version", { rev: versionOf(chain, entry) }),
         entry.supersedes.length === 0
           ? null
           : i18n.t("rules.replaces", { keys: [...new Set(entry.supersedes.map((key) => labelOf(chain, key)))].join(", ") }),
@@ -167,7 +182,7 @@ function chainGraph(env: Env, chain: readonly ChainEntry[]): DomNode {
     }
   }
   const nodes = placed.map(({ entry, column, row }) => {
-    const note = `${i18n.t(stateKey(entry))} · ${i18n.t("rules.version", { rev: entry.rev })}`;
+    const note = `${i18n.t(stateKey(entry))} · ${i18n.t("rules.version", { rev: versionOf(chain, entry) })}`;
     return svg(
       "g",
       {
@@ -205,7 +220,20 @@ function chainGraph(env: Env, chain: readonly ChainEntry[]): DomNode {
   );
 }
 
-function versionDetail(env: Env, chain: readonly ChainEntry[], selected: string | null): DomNode {
+/** One version as text: its title, and the rule itself when the daemon sends it. */
+function versionText(env: Env, entry: ChainEntry): DomNode {
+  const { h } = env.dom;
+  return h(
+    "dd",
+    {},
+    `${entryLabel(entry)}  ${entry.title}`,
+    entry.body === undefined || entry.body === null || entry.body === ""
+      ? null
+      : h("p", { class: "mpw-rule-text" }, entry.body),
+  );
+}
+
+function versionDetail(env: Env, chain: readonly ChainEntry[], selected: string | null, handlers: RulesHandlers): DomNode {
   const { h } = env.dom;
   const { i18n } = env;
   const entry = chain.find((item) => item.key === selected);
@@ -224,7 +252,7 @@ function versionDetail(env: Env, chain: readonly ChainEntry[], selected: string 
   );
   return card(
     env.dom,
-    { title: `${entryLabel(entry)}  ${entry.title}`, titleId: "mpw-version", subtitle: i18n.t("rules.version", { rev: entry.rev }) },
+    { title: `${entryLabel(entry)}  ${entry.title}`, titleId: "mpw-version", subtitle: i18n.t("rules.version", { rev: versionOf(chain, entry) }) },
     older.length === 0
       ? h("p", { class: "mpw-meta" }, i18n.t("rules.detail.first"))
       : h(
@@ -232,19 +260,33 @@ function versionDetail(env: Env, chain: readonly ChainEntry[], selected: string 
           { class: "mpw-facts" },
           ...older.flatMap((item) => [
             h("dt", {}, i18n.t("rules.detail.before")),
-            h("dd", {}, `${entryLabel(item)}  ${item.title}`),
+            versionText(env, item),
           ]),
           h("dt", {}, i18n.t("rules.detail.after")),
-          h("dd", {}, `${entryLabel(entry)}  ${entry.title}`),
+          versionText(env, entry),
         ),
+    older.length > 0 || entry.body === undefined || entry.body === null || entry.body === ""
+      ? null
+      : h("p", { class: "mpw-rule-text" }, entry.body),
     h(
       "dl",
       { class: "mpw-facts" },
+      ...([["rule.reason", entry.reason], ["rule.author", entry.author], ["rule.source", entry.source]] as const).flatMap(
+        ([key, value]) => (value === undefined || value === null || value === "" ? [] : [h("dt", {}, i18n.t(key)), h("dd", {}, value)]),
+      ),
       h("dt", {}, i18n.t("rules.detail.created")),
       h("dd", {}, when),
       entry.task === null ? null : h("dt", {}, i18n.t("rules.detail.appliesTo")),
       entry.task === null ? null : h("dd", {}, codeOf(entry.task)),
     ),
+    handlers.editor !== undefined && entry.effective
+      ? h("div", { class: "mpw-row-tags" }, button(env.dom, {
+          label: i18n.t("rule.change"),
+          size: "sm",
+          attrs: fid("rule-change"),
+          onClick: () => handlers.editor?.edit(entry),
+        }))
+      : null,
     technicalDetails(env.dom, i18n.t("rules.detail.technical"), [
       { label: i18n.t("rules.detail.key"), value: entry.key },
     ]),
@@ -314,6 +356,7 @@ export function renderRules(
   const { i18n } = env;
   if (project.chain.length === 0) {
     return [
+      ...(handlers.editor === undefined ? [] : [handlers.editor.node]),
       banner(env.dom, { title: i18n.t("rules.empty.title"), message: i18n.t("rules.empty.body") }),
     ];
   }
@@ -339,11 +382,12 @@ export function renderRules(
       : chainGraph(env, project.chain),
   );
   return [
+    ...(handlers.editor === undefined ? [] : [handlers.editor.node]),
     h(
       "div",
       { class: "mpw-split" },
       history,
-      h("div", { class: "mpw-stack" }, versionDetail(env, project.chain, state.selected), effective(env, project, budget.value, budget.failed)),
+      h("div", { class: "mpw-stack" }, versionDetail(env, project.chain, state.selected, handlers), effective(env, project, budget.value, budget.failed)),
     ),
   ];
 }

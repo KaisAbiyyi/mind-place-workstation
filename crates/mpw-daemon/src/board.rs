@@ -18,6 +18,7 @@
 use mpw_core::claims::{ClaimStore, TaskEvent};
 use mpw_core::compiler::{compile, CompileOptions, Role, Target};
 use mpw_core::lanes::{Lane, LaneSet, TaskNode, TaskStatus, DEFAULT_PAGE_SIZE};
+use mpw_core::projection::Node;
 use mpw_core::record::NodeKind;
 use mpw_core::ruleset::{ChainEntry, RuleChange, RuleScope};
 use mpw_core::status::Transition;
@@ -25,7 +26,7 @@ use mpw_core::{MpwError, Result, SqliteStore};
 use mpw_notify::collect::red_ci;
 use mpw_notify::{Settings, Summary};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -38,6 +39,8 @@ const MAX_NEEDS_YOU: usize = 50;
 const TEXT_LIMIT: usize = 200;
 /// Longest task summary or detail text sent to a client.
 const DETAIL_LIMIT: usize = 4000;
+/// No rule is longer, so a rule is never cut: the owner edits what is shown.
+const RULE_LIMIT: usize = 4096;
 const MAX_CHECKLIST: usize = 50;
 
 /// Time a task may spend in a status before it is called slow.
@@ -295,7 +298,21 @@ impl Board {
             .map_or_else(|| id.to_owned(), |project| project.name);
 
         let ruleset = view.index.effective_ruleset(id, None)?;
-        let chain = view.index.rule_chain(id, None)?;
+        let rules = view.index.nodes(id, Some(NodeKind::Rule))?;
+        let mut chain = view.index.rule_chain(id, None)?;
+        // Rules of one task only are part of the project's history too.
+        let tasks: BTreeSet<&str> = rules
+            .iter()
+            .filter_map(|rule| rule.attrs.get("task")?.as_str())
+            .collect();
+        for task in tasks {
+            chain.extend(
+                view.index
+                    .rule_chain(id, Some(task))?
+                    .into_iter()
+                    .filter(|entry| matches!(entry.scope, RuleScope::Task(_))),
+            );
+        }
         Ok(json!({
             "id": id,
             "name": name,
@@ -311,7 +328,9 @@ impl Board {
                 "count": ruleset.rules.len(),
                 "forks": ruleset.forks,
             },
-            "chain": chain.iter().map(chain_json).collect::<Vec<_>>(),
+            "chain": chain
+                .iter()
+                .map(|entry| chain_json(entry, rules.iter().find(|rule| rule.key == entry.key))).collect::<Vec<_>>(),
         }))
     }
 
@@ -723,8 +742,21 @@ fn task_json(task: &TaskNode, signal: Option<&Signals>, open_questions: usize) -
     })
 }
 
-fn chain_json(entry: &ChainEntry) -> Value {
+fn chain_json(entry: &ChainEntry, rule: Option<&Node>) -> Value {
+    let attr = |name: &str| {
+        rule?
+            .attrs
+            .get(name)?
+            .as_str()
+            .map(|text| clip_to(text, 512))
+    };
     json!({
+        "body": rule
+            .and_then(|rule| rule.body.as_deref())
+            .map(|body| clip_block(body, RULE_LIMIT)),
+        "reason": attr("reason"),
+        "author": attr("author"),
+        "source": attr("source"),
         "key": entry.key,
         "clause": entry.clause,
         "scope": match &entry.scope {

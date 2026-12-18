@@ -12,6 +12,10 @@ export interface DomEvent {
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
+  readonly altKey?: boolean;
+  /** True while an input method is still composing the text. */
+  readonly isComposing?: boolean;
+  readonly clipboardData?: { getData(type: string): string } | null;
   readonly button?: number;
   readonly key?: string;
 }
@@ -30,6 +34,8 @@ export interface DomNode {
   contains?(node: DomNode): boolean;
   querySelectorAll?(selector: string): ArrayLike<DomNode>;
   getClientRects?(): { readonly length: number };
+  getBoundingClientRect?(): { readonly width: number; readonly height: number };
+  readonly clientWidth?: number;
   scrollTop?: number;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;

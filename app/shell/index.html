@@ -17,17 +17,18 @@
       <p id="status" role="status" aria-live="polite">Menyiapkan…</p>
       <form id="setup" class="shell-form" hidden>
         <label class="shell-field">
-          <span>Folder proyek</span>
+          <span>Lokasi data</span>
           <span class="shell-row">
-            <input id="project" type="text" readonly placeholder="Belum dipilih" />
-            <button type="button" id="pick-project">Pilih…</button>
+            <input id="home" type="text" readonly />
+            <button type="button" id="pick-home">Pilih…</button>
+            <button type="button" id="clear-home">Bawaan</button>
           </span>
-          <small>Root repositori git yang dilayani daemon.</small>
+          <small>Daftar proyek, profil agent, dan riwayat sesi. Data di lokasi lama tidak dipindah.</small>
         </label>
         <label class="shell-field">
           <span>Folder data evaluasi (opsional)</span>
           <span class="shell-row">
-            <input id="eval-root" type="text" readonly placeholder="Bawaan: .mindplace/eval di folder proyek" />
+            <input id="eval-root" type="text" readonly placeholder="Bawaan: folder eval di lokasi data" />
             <button type="button" id="pick-eval">Pilih…</button>
             <button type="button" id="clear-eval">Bawaan</button>
           </span>

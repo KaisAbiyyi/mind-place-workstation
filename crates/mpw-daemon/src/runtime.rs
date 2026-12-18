@@ -1,10 +1,11 @@
 //! Managed dispatches, their local discovery file, interactive PTYs, and persisted session state.
 
+use crate::home::Home;
 use crate::process::Identity;
 use crate::pty::{self, PtyHandle, PtySizeSpec};
 use crate::runner::{
-    self, extract_provider_session_id, validate_provider_session_id, Launch, ResumeLaunch,
-    RunnerKind, SessionMode,
+    self, extract_provider_session_id, validate_provider_session_id, Launch, PermissionMode,
+    ResumeLaunch, RunnerKind, SessionMode,
 };
 use crate::worktree;
 use mpw_core::claims::{Clock, DispatchId, SystemClock};
@@ -23,7 +24,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) const STATE_DIR: &str = ".mindplace/daemon";
@@ -58,6 +59,11 @@ pub struct DispatchRequest {
     pub cols: Option<u16>,
     #[serde(default)]
     pub rows: Option<u16>,
+    /// What the agent may do without asking. Without it the runner keeps its usual mode.
+    #[serde(default)]
+    pub permission: Option<PermissionMode>,
+    #[serde(default)]
+    pub confirm_full_access: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -76,6 +82,8 @@ pub struct ResumeRequest {
     pub rows: Option<u16>,
     #[serde(default)]
     pub lease_ms: Option<i64>,
+    #[serde(default)]
+    pub confirm_full_access: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -152,6 +160,8 @@ struct Session {
     owner: Option<String>,
     #[serde(default)]
     checks: Vec<AcceptanceCheck>,
+    #[serde(default)]
+    permission: Option<PermissionMode>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -201,6 +211,9 @@ struct Discovery {
 pub struct Runtime {
     pub(crate) project: PathBuf,
     cli: PathBuf,
+    /// Where provider logins live. The daemon of a single project opens it when it first
+    /// starts an agent.
+    home: OnceLock<Home>,
     token: String,
     sessions: Mutex<BTreeMap<String, Session>>,
     pub(crate) template_write: Mutex<()>,
@@ -210,7 +223,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn open(project: &Path, cli: PathBuf, address: SocketAddr) -> Result<Arc<Self>> {
+    pub(crate) fn open(
+        project: &Path,
+        cli: PathBuf,
+        address: SocketAddr,
+        home: Option<Home>,
+    ) -> Result<Arc<Self>> {
         let project = std::path::absolute(project).map_err(unavailable)?;
         worktree::directory(&project.join(".mindplace"))?;
         worktree::directory(&project.join(".mindplace/runtime"))?;
@@ -248,6 +266,7 @@ impl Runtime {
         let runtime = Arc::new(Self {
             project,
             cli,
+            home: home.map(OnceLock::from).unwrap_or_default(),
             token,
             sessions: Mutex::new(sessions),
             template_write: Mutex::new(()),
@@ -261,6 +280,14 @@ impl Runtime {
             &encode(&Discovery { address })?,
         )?;
         Ok(runtime)
+    }
+
+    fn home(&self) -> Result<&Home> {
+        if let Some(home) = self.home.get() {
+            return Ok(home);
+        }
+        let home = Home::open(&crate::home::default_root()?)?;
+        Ok(self.home.get_or_init(|| home))
     }
 
     pub(crate) fn authorize_owner(&self, token: &str) -> bool {
@@ -298,6 +325,9 @@ impl Runtime {
                     "task": session.task,
                     "runner": session.runner,
                     "mode": session.mode,
+                    "permission": session.permission,
+                    "started_at_ms": session.started_at_ms,
+                    "updated_at_ms": session.updated_at_ms,
                     "source": session.source,
                     "model": session.model,
                     "effort": session.effort,
@@ -336,6 +366,11 @@ impl Runtime {
             return Err(MpwError::InvalidInput(
                 "copy-prompt runner does not support interactive PTY mode".into(),
             ));
+        }
+        // A dispatch always works in the worktree of its task.
+        runner::check_full_access(request.permission, true, request.confirm_full_access)?;
+        if let Some(permission) = request.permission {
+            permission.args(request.runner)?;
         }
         let pty_size = if request.mode == SessionMode::Pty {
             Some(PtySizeSpec::validated(request.cols, request.rows)?)
@@ -468,6 +503,7 @@ impl Runtime {
                 rows: pty_size.map(|size| size.rows),
                 owner: Some(request.owner.clone()),
                 checks: saved_checks,
+                permission: request.permission,
             };
             self.record(id, session)?;
             let copy = if let Some(program) = program {
@@ -476,6 +512,8 @@ impl Runtime {
                     &program,
                     request.mode,
                     &Launch {
+                        home: self.home()?,
+                        permission: request.permission,
                         project: &self.project,
                         worktree: &worktree,
                         cli: &self.cli,
@@ -562,6 +600,7 @@ impl Runtime {
                 "session process is still running".into(),
             ));
         }
+        runner::check_full_access(prior.permission, true, request.confirm_full_access)?;
         let mode = request.mode.unwrap_or(prior.mode);
         let pty_size = if mode == SessionMode::Pty {
             Some(PtySizeSpec::validated(
@@ -631,6 +670,8 @@ impl Runtime {
                 &program,
                 mode,
                 &ResumeLaunch {
+                    home: self.home()?,
+                    permission: prior.permission,
                     project: &self.project,
                     worktree: &worktree,
                     cli: &self.cli,
@@ -831,7 +872,8 @@ impl Runtime {
                 let size = pty_size.unwrap_or_default();
                 let log_path = self.pty_log_path(id);
                 let initial_offset = pty::persisted_log_len(&log_path);
-                let spawned = pty::spawn(id.to_owned(), spec, size, log_path, initial_offset)?;
+                let spawned =
+                    pty::spawn(id.to_owned(), spec, size, Some(log_path), initial_offset)?;
                 {
                     self.lock_ptys()?
                         .insert(id.to_owned(), Arc::clone(&spawned.handle));
@@ -855,6 +897,20 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn knows(&self, dispatch: &str) -> bool {
+        self.lock()
+            .is_ok_and(|sessions| sessions.contains_key(dispatch))
+    }
+
+    /// Whether a runner of this project is still at work.
+    pub(crate) fn busy(&self) -> Result<bool> {
+        Ok(!self.lock_ptys()?.is_empty()
+            || self
+                .lock()?
+                .values()
+                .any(|session| session.process.is_some() || session.awaiting_identity))
     }
 
     fn pty_log_path(&self, id: &str) -> PathBuf {
@@ -1349,6 +1405,8 @@ impl Runtime {
                     rework_count,
                     ..Default::default()
                 },
+                mode: session.permission.map(|mode| mode.as_str().into()),
+                place: Some("worktree".into()),
             },
             false,
         )
@@ -1534,7 +1592,7 @@ pub(crate) fn read_bounded(file: impl Read, max: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(unavailable)
 }
 
@@ -1612,6 +1670,7 @@ mod tests {
                     rows: None,
                     owner: None,
                     checks: Vec::new(),
+                    permission: None,
                 },
             );
         }

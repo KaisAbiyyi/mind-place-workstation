@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHttpDaemonClient, mount, type DaemonClient, type HomeView, type MountOptions } from "../src/index.ts";
+import { createHttpDaemonClient, mount, type DaemonClient, type HomeView, type MountOptions, type OperatorClient } from "../src/index.ts";
 import { createHost, settle, type FakeNode } from "./fake-dom.ts";
 import { fakeClient, home, HOUR, lanePage, NOW, projectView, task, taskDetail } from "./fixtures.ts";
 
@@ -125,10 +125,10 @@ test("text from the log is shown as text and never becomes markup", async () => 
 
 // ------------------------------------------------------------ navigation
 
-test("Beranda, Proyek and Evaluasi are tabs; Proyek lists the projects", async () => {
+test("the seven tabs of the owner are there; Proyek lists the projects", async () => {
   const { root } = await mounted();
   const tabs = root.byAttr("role", "tab");
-  assert.deepEqual(tabs.map((tab) => tab.text()), ["Beranda", "Proyek", "Evaluasi"]);
+  assert.deepEqual(tabs.map((tab) => tab.text()), ["Beranda", "Proyek", "Sesi agent", "Butuh kamu", "Connections", "Ledger", "Pengaturan"]);
   assert.equal(tabs[0]?.attributes["aria-selected"], "true");
   assert.equal(tabs[0]?.attributes["tabindex"], "0");
   assert.equal(tabs[1]?.attributes["tabindex"], "-1");
@@ -288,7 +288,7 @@ test("project chat sends the selected provider, model and effort through the dae
   });
   let tick = 0;
   const { root, handle, doc } = await mounted({
-    ...fakeClient().client, operator: transport.operator!,
+    ...fakeClient().client, operator: { chat: transport.operator!.chat } as unknown as OperatorClient,
     project: async () => { tick += 1; return { ...projectView(), generated_at_ms: NOW + tick, name: tick < 4 ? "Demo" : "Demo renamed" }; },
   }, { refreshMs: 20 });
   context.after(() => handle.destroy());

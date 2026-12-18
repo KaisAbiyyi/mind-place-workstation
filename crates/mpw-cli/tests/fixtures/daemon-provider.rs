@@ -196,12 +196,19 @@ fn main() {
         for key in ["MPW_CHAT_ANTHROPIC_API_KEY", "MPW_CHAT_OPENAI_API_KEY"] {
             assert!(std::env::var_os(key).is_none(), "{key}");
         }
-        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
-            assert_eq!(std::env::var(key).as_deref(), Ok("fixture-runner-key"));
+        // Only the login MPW keeps apart may be used (MPW-WP25, P4 and P5).
+        for key in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            assert!(std::env::var_os(key).is_none(), "{key}");
         }
+        let home = std::path::PathBuf::from(std::env::var_os("MPW_HOME").unwrap());
+        let config = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
         assert_eq!(
-            std::env::var("CLAUDE_CODE_OAUTH_TOKEN").as_deref(),
-            Ok("fixture-auth")
+            config.canonicalize().unwrap(),
+            home.join("agents/claude/default").canonicalize().unwrap()
+        );
+        assert_eq!(
+            std::env::var("OPENAI_API_KEY").as_deref(),
+            Ok("fixture-runner-key")
         );
         assert_eq!(
             std::env::var("ANTHROPIC_TEST_TOKEN").as_deref(),

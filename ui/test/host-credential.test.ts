@@ -41,7 +41,8 @@ test("the Evaluasi tab connects at once with the host credential and shows no to
   });
   context.after(() => handle.destroy());
   await settle();
-  host.root.byFid("tab:eval").click();
+  host.root.byFid("tab:settings").click();
+  host.root.byFid("subtab:eval").click();
   await settle();
   assert.equal(asked, 1);
   assert.deepEqual(seen, [TOKEN], "the credential is trimmed and sent as the token");
@@ -66,7 +67,8 @@ test("a host credential that fails leaves the message and a button to try again"
   });
   context.after(() => handle.destroy());
   await settle();
-  host.root.byFid("tab:eval").click();
+  host.root.byFid("tab:settings").click();
+  host.root.byFid("subtab:eval").click();
   await settle();
   assert.match(host.root.text(), /not available here/);
   assert.equal(passwordFields(host.root), 0);
@@ -86,7 +88,8 @@ test("without the option the Evaluasi tab still asks for the token", async (cont
   const handle = mount(host.el, client, base);
   context.after(() => handle.destroy());
   await settle();
-  host.root.byFid("tab:eval").click();
+  host.root.byFid("tab:settings").click();
+  host.root.byFid("subtab:eval").click();
   await settle();
   assert.equal(passwordFields(host.root), 1);
 });
@@ -132,7 +135,7 @@ test("project chat connects with the host credential without a password field", 
     return Response.json(["open_ai"]);
   });
   const host = createHost();
-  const handle = mount(host.el, { ...fakeClient().client, operator: transport.operator! }, {
+  const handle = mount(host.el, { ...fakeClient().client, operator: { chat: transport.operator!.chat } as unknown as OperatorClient }, {
     ...base,
     credential: async () => TOKEN,
   });

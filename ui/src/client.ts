@@ -13,6 +13,7 @@ import type {
   RuleBudget,
   TaskDetail,
 } from "./types.ts";
+import type { WorkspaceClient } from "./workspace-types.ts";
 
 /**
  * Creates a lightweight HTTP client targeting a loopback `mpw-daemon` URL.
@@ -90,7 +91,42 @@ export function createHttpDaemonClient(
       getJson("/v1/operator/eval/report", token, { exp: name, ...(baseline === undefined ? {} : { baseline }) }),
   };
 
+  const part = encodeURIComponent;
+  const op = "/v1/operator";
+  const workspace: WorkspaceClient = {
+    listed: () => getJson("/v1/workspace/projects"),
+    projects: (token) => getJson(`${op}/workspace/projects`, token),
+    add: (token, path) => getJson(`${op}/workspace/projects/add`, token, { path }),
+    remove: (token, id) => getJson(`${op}/workspace/projects/remove`, token, { id }),
+    survey: (token, id, gitignore) =>
+      getJson(`${op}/workspace/projects/init/survey`, token, { id, ...(gitignore === undefined ? {} : { gitignore }) }),
+    startPlan: (token, request) => getJson(`${op}/workspace/projects/init/plan`, token, request),
+    plan: (token, id) => getJson(`${op}/workspace/projects/init/plan/${part(id)}`, token),
+    apply: (token, request) => getJson(`${op}/workspace/projects/init/apply`, token, request),
+    settings: (token) => getJson(`${op}/workspace/settings`, token),
+    saveSettings: (token, mode) => getJson(`${op}/workspace/settings`, token, { default_mode: mode }),
+    agents: (token) => getJson(`${op}/agents`, token),
+    login: (token, request) => getJson(`${op}/agents/login`, token, request),
+    logout: (token, request) => getJson(`${op}/agents/logout`, token, request),
+    refreshAgent: (token, provider) => getJson(`${op}/agents/refresh`, token, { provider }),
+    sessions: (token) => getJson(`${op}/sessions`, token),
+    start: (token, request) => getJson(`${op}/sessions/start`, token, request),
+    resume: (token, request) => getJson(`${op}/sessions/resume`, token, request),
+    read: (token, id, offset, waitMs) =>
+      getJson(`${op}/terminal/${part(id)}?offset=${offset}&wait_ms=${waitMs}`, token),
+    send: (token, id, data) => getJson(`${op}/input`, token, { dispatch: id, data }),
+    resize: (token, id, cols, rows) => getJson(`${op}/resize`, token, { dispatch: id, cols, rows }),
+    close: (token, id) => getJson(`${op}/close`, token, { dispatch: id }),
+    ledger: (token) => getJson(`${op}/ledger`, token),
+    createRule: (token, project, request) => getJson(`${op}/projects/${part(project)}/rules/create`, token, request),
+    updateRule: (token, project, request) => getJson(`${op}/projects/${part(project)}/rules/update`, token, request),
+    connections: (project) => getJson(`/v1/projects/${part(project)}/connections`),
+    addMcp: (token, project, request) => getJson(`${op}/projects/${part(project)}/mcp/add`, token, request),
+    removeMcp: (token, project, name) => getJson(`${op}/projects/${part(project)}/mcp/remove`, token, { name }),
+  };
+
   const operator: OperatorClient = {
+    workspace,
     eval: evalClient,
     chat: {
       providers: (token) => getJson("/v1/operator/chat", token),

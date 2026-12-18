@@ -32,3 +32,15 @@ impl Identity {
         Self::observe(self.pid).is_some_and(|current| current.started == self.started)
     }
 }
+
+/// Keeps a console program from opening a window of its own under a desktop app.
+pub(crate) fn no_window(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
