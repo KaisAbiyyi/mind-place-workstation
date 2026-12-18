@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-home"
+description = "Enables the change_home command without any pre-configured scope."
+commands.allow = ["change_home"]
+
+[[permission]]
+identifier = "deny-change-home"
+description = "Denies the change_home command without any pre-configured scope."
+commands.deny = ["change_home"]

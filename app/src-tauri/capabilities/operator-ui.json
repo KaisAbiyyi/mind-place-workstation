@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "operator-ui",
-  "description": "The Workstation UI served by the loopback daemon (IPv4 or IPv6 loopback) may fetch the owner credential, and nothing else. The command also checks that the page is the daemon this window is showing.",
+  "description": "The Workstation UI served by the loopback daemon (IPv4 or IPv6 loopback) may fetch the owner credential, open the folder dialog for a project and choose another data folder, and nothing else. Each command also checks that the page is the daemon this window is showing.",
   "local": false,
   "windows": [
     "main"
@@ -13,6 +13,8 @@
     ]
   },
   "permissions": [
-    "allow-operator-credential"
+    "allow-operator-credential",
+    "allow-pick-project-folder",
+    "allow-change-home"
   ]
 }
