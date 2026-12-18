@@ -1,3 +1,4 @@
+use crate::home::{Home, DEFAULT_PROFILE};
 use crate::orca::OrcaAdapter;
 use mpw_core::compiler::Target;
 use mpw_core::ledger::Provider;
@@ -24,6 +25,146 @@ pub enum SessionMode {
     #[default]
     Headless,
     Pty,
+}
+
+/// What an agent may do without asking (`MPW-WP25` §4.6). This is the whole allowlist: any
+/// other value is refused when a request is read.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    Ask,
+    Plan,
+    AutoEdit,
+    Auto,
+    Full,
+}
+
+impl PermissionMode {
+    pub const ALL: [Self; 5] = [
+        Self::Ask,
+        Self::Plan,
+        Self::AutoEdit,
+        Self::Auto,
+        Self::Full,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Plan => "plan",
+            Self::AutoEdit => "auto_edit",
+            Self::Auto => "auto",
+            Self::Full => "full",
+        }
+    }
+
+    /// The provider's own flags for this mode.
+    pub(crate) fn args(self, kind: RunnerKind) -> Result<Vec<OsString>> {
+        let args: &[&str] = match (kind, self) {
+            (RunnerKind::Claude, mode) => &[
+                "--permission-mode",
+                match mode {
+                    Self::Ask => "default",
+                    Self::Plan => "plan",
+                    Self::AutoEdit => "acceptEdits",
+                    Self::Auto => "auto",
+                    Self::Full => "bypassPermissions",
+                },
+            ],
+            (RunnerKind::Agy, Self::Ask) => &[],
+            (RunnerKind::Agy, Self::Plan) => &["--mode", "plan"],
+            (RunnerKind::Agy, Self::AutoEdit) => &["--mode", "accept-edits"],
+            (RunnerKind::Agy, Self::Auto) => &["--mode", "auto"],
+            (RunnerKind::Agy, Self::Full) => &["--dangerously-skip-permissions"],
+            // Codex already runs with workspace-write, its form of this mode.
+            (RunnerKind::Codex, Self::AutoEdit) => &[],
+            _ => {
+                return Err(MpwError::InvalidInput(format!(
+                    "this provider has no {} mode",
+                    self.as_str()
+                )))
+            }
+        };
+        Ok(args.iter().map(OsString::from).collect())
+    }
+}
+
+/// Full access is allowed in a worktree only, and only when the owner confirmed it for this
+/// very session.
+pub(crate) fn check_full_access(
+    mode: Option<PermissionMode>,
+    worktree: bool,
+    confirmed: bool,
+) -> Result<()> {
+    if mode != Some(PermissionMode::Full) {
+        return Ok(());
+    }
+    if !worktree {
+        return Err(MpwError::ContractViolation(
+            "full access is allowed only in a new worktree, not in the project folder".into(),
+        ));
+    }
+    if !confirmed {
+        return Err(MpwError::ContractViolation(
+            "full access needs an explicit confirmation for this session".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Variables that would win over the login MPW keeps apart (P5), or that describe the agent
+/// session this daemon may itself be running in.
+const CREDENTIAL_VARIABLES: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLAUDECODE",
+    "CLAUDE_CONFIG_DIR",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+];
+const CREDENTIAL_PREFIXES: &[&str] = &[
+    "ANTHROPIC_AWS_",
+    "ANTHROPIC_BEDROCK_",
+    "ANTHROPIC_CUSTOM_",
+    "ANTHROPIC_FOUNDRY_",
+    "ANTHROPIC_VERTEX_",
+    "CLAUDE_CODE_",
+];
+
+fn credential_variable(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    CREDENTIAL_VARIABLES.contains(&name.as_str())
+        || CREDENTIAL_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The variables of this process that an agent must not inherit.
+pub(crate) fn credential_variables() -> Vec<OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| credential_variable(&key.to_string_lossy()))
+        .collect()
+}
+
+/// Points an agent at its login folder in `MPW_HOME`. `agy` has no official way to keep its
+/// login apart, so it gets nothing here and is reported as using the system login (P8).
+pub(crate) fn profile_env(kind: RunnerKind, home: &Home) -> Result<Vec<(String, OsString)>> {
+    Ok(match kind {
+        RunnerKind::Claude => vec![(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            home.profile("claude", DEFAULT_PROFILE)?.into_os_string(),
+        )],
+        _ => Vec::new(),
+    })
 }
 
 impl RunnerKind {
@@ -86,9 +227,20 @@ pub(crate) fn executable(name: &str, override_variable: Option<&str>) -> Result<
     }
     let mut filename = name.to_owned();
     filename.push_str(std::env::consts::EXE_SUFFIX);
+    // An app started from the desktop may have an older PATH than a terminal, so the places
+    // where the official installers put these programs come last.
+    let installed = [
+        ("USERPROFILE", ".local/bin"),
+        ("HOME", ".local/bin"),
+        ("LOCALAPPDATA", "agy/bin"),
+    ]
+    .into_iter()
+    .filter(|_| matches!(name, "claude" | "agy"))
+    .filter_map(|(base, rest)| std::env::var_os(base).map(|base| PathBuf::from(base).join(rest)));
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .chain(installed)
         .filter(|path| path.is_absolute())
         .map(|path| path.join(&filename))
         .find(|path| path.is_file())
@@ -96,6 +248,8 @@ pub(crate) fn executable(name: &str, override_variable: Option<&str>) -> Result<
 }
 
 pub(crate) struct Launch<'a> {
+    pub home: &'a Home,
+    pub permission: Option<PermissionMode>,
     pub project: &'a Path,
     pub worktree: &'a Path,
     pub cli: &'a Path,
@@ -105,6 +259,8 @@ pub(crate) struct Launch<'a> {
 }
 
 pub(crate) struct ResumeLaunch<'a> {
+    pub home: &'a Home,
+    pub permission: Option<PermissionMode>,
     pub project: &'a Path,
     pub worktree: &'a Path,
     pub cli: &'a Path,
@@ -266,7 +422,9 @@ fn strip_ansi(input: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn base_spec(
+    home: &Home,
     kind: RunnerKind,
     executable: &Path,
     project: &Path,
@@ -292,24 +450,7 @@ fn base_spec(
         OsString::from("MPW_CHAT_OPENAI_API_KEY"),
     ];
     match kind {
-        RunnerKind::Claude => {
-            for (key, _) in std::env::vars_os() {
-                let name = key.to_string_lossy().to_ascii_uppercase();
-                let credentials = matches!(
-                    name.as_str(),
-                    "CLAUDE_CODE_OAUTH_TOKEN"
-                        | "CLAUDE_CODE_OAUTH_TOKEN_FILE"
-                        | "CLAUDE_CODE_OAUTH_TOKEN_FD"
-                        | "CLAUDE_CODE_API_KEY"
-                        | "CLAUDE_CODE_API_KEY_FD"
-                        | "CLAUDE_CODE_AUTH_TOKEN"
-                        | "CLAUDE_CODE_CONFIG_DIR"
-                );
-                if name == "CLAUDECODE" || (name.starts_with("CLAUDE_CODE_") && !credentials) {
-                    env_remove.push(key);
-                }
-            }
-        }
+        RunnerKind::Claude | RunnerKind::Agy => env_remove.extend(credential_variables()),
         RunnerKind::Codex => {
             // An exec or PTY runner uses its own sandbox. Desktop host-routing variables
             // describe the parent chat and cannot be reused from a task worktree.
@@ -323,21 +464,112 @@ fn base_spec(
                 env_remove.push(OsString::from(key));
             }
         }
-        RunnerKind::Agy | RunnerKind::Orca | RunnerKind::CopyPrompt => {}
+        RunnerKind::Orca | RunnerKind::CopyPrompt => {}
     }
 
+    let mut env_set = vec![
+        ("PATH".to_owned(), path),
+        ("MPW_PROJECT".to_owned(), project.as_os_str().to_os_string()),
+        ("MPW_DISPATCH".to_owned(), OsString::from(dispatch)),
+        ("MPW_TASK".to_owned(), OsString::from(task)),
+    ];
+    env_set.extend(profile_env(kind, home)?);
     Ok(CommandSpec {
         program: executable.to_path_buf(),
         cwd: worktree.to_path_buf(),
         args: Vec::new(),
-        env_set: vec![
-            ("PATH".to_owned(), path),
-            ("MPW_PROJECT".to_owned(), project.as_os_str().to_os_string()),
-            ("MPW_DISPATCH".to_owned(), OsString::from(dispatch)),
-            ("MPW_TASK".to_owned(), OsString::from(task)),
-        ],
+        env_set,
         env_remove,
     })
+}
+
+fn claude_mode(permission: Option<PermissionMode>) -> OsString {
+    permission
+        .unwrap_or(PermissionMode::AutoEdit)
+        .args(RunnerKind::Claude)
+        .ok()
+        .and_then(|args| args.into_iter().nth(1))
+        .unwrap_or_else(|| "default".into())
+}
+
+fn optional_args(kind: RunnerKind, permission: Option<PermissionMode>) -> Result<Vec<OsString>> {
+    permission.map_or_else(|| Ok(Vec::new()), |mode| mode.args(kind))
+}
+
+/// A session the owner starts without a task (`MPW-WP25` §4.6): the provider's own TUI, with
+/// the chosen mode and nothing between it and the owner.
+pub(crate) struct FreeLaunch<'a> {
+    pub home: &'a Home,
+    pub kind: RunnerKind,
+    pub executable: &'a Path,
+    pub project: &'a Path,
+    pub cwd: &'a Path,
+    pub cli: &'a Path,
+    pub dispatch: &'a str,
+    pub permission: PermissionMode,
+    pub model: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    pub resume: Option<&'a str>,
+    /// A folder besides `cwd` the agent may use.
+    pub add_dir: Option<&'a Path>,
+    /// Report start, waiting and stop to MPW. Needs an initialized project.
+    pub hooks: bool,
+}
+
+pub(crate) fn build_free_command(launch: &FreeLaunch<'_>) -> Result<CommandSpec> {
+    let kind = launch.kind;
+    if !matches!(kind, RunnerKind::Claude | RunnerKind::Agy) {
+        return Err(MpwError::InvalidInput(
+            "sessions without a task run Claude Code or Antigravity".into(),
+        ));
+    }
+    let mut spec = base_spec(
+        launch.home,
+        kind,
+        launch.executable,
+        launch.project,
+        launch.cwd,
+        launch.cli,
+        "",
+        launch.dispatch,
+    )?;
+    let mut args = preferences(kind, launch.model, None)?;
+    args.extend(launch.permission.args(kind)?);
+    if let Some(id) = launch
+        .resume
+        .map(validate_provider_session_id)
+        .transpose()?
+    {
+        args.extend([
+            OsString::from(if kind == RunnerKind::Claude {
+                "--resume"
+            } else {
+                "--conversation"
+            }),
+            id.into(),
+        ]);
+    }
+    if let Some(dir) = launch.add_dir {
+        args.extend(["--add-dir".into(), dir.as_os_str().to_owned()]);
+    }
+    let prompt = launch.prompt.filter(|text| !text.trim().is_empty());
+    if kind == RunnerKind::Claude {
+        if launch.hooks {
+            args.extend([
+                "--settings".into(),
+                claude_settings_json().into(),
+                "--allowedTools".into(),
+                "Bash(mpw:*)".into(),
+            ]);
+        }
+        if let Some(prompt) = prompt {
+            args.extend(["--".into(), prompt.into()]);
+        }
+    } else if let Some(prompt) = prompt {
+        args.extend(["-i".into(), prompt.into()]);
+    }
+    spec.args = args;
+    Ok(spec)
 }
 
 fn claude_settings_json() -> String {
@@ -370,6 +602,7 @@ pub(crate) fn build_start_command(
         return Err(MpwError::InvalidInput("copy-prompt has no process".into()));
     }
     let mut spec = base_spec(
+        launch.home,
         kind,
         executable,
         launch.project,
@@ -389,7 +622,7 @@ pub(crate) fn build_start_command(
                 "stream-json".into(),
                 "--verbose".into(),
                 "--permission-mode".into(),
-                "acceptEdits".into(),
+                claude_mode(launch.permission),
                 "--allowedTools".into(),
                 "Bash(mpw:*)".into(),
             ];
@@ -399,9 +632,11 @@ pub(crate) fn build_start_command(
                 "--settings".into(),
                 claude_settings_json().into(),
                 "--permission-mode".into(),
-                "acceptEdits".into(),
+                claude_mode(launch.permission),
                 "--allowedTools".into(),
                 "Bash(mpw:*)".into(),
+                // `--allowedTools` takes a list; without this the prompt would join it.
+                "--".into(),
                 launch.prompt.into(),
             ];
         }
@@ -433,9 +668,11 @@ pub(crate) fn build_start_command(
         }
         (RunnerKind::Agy, SessionMode::Headless) => {
             spec.args = vec!["-p".into(), launch.prompt.into()];
+            spec.args.extend(optional_args(kind, launch.permission)?);
         }
         (RunnerKind::Agy, SessionMode::Pty) => {
-            spec.args = vec![launch.prompt.into()];
+            spec.args = optional_args(kind, launch.permission)?;
+            spec.args.extend(["-i".into(), launch.prompt.into()]);
         }
         (RunnerKind::Orca, _) => {
             spec.args = OrcaAdapter::start_args(
@@ -471,6 +708,7 @@ pub(crate) fn build_resume_command(
         ));
     }
     let mut spec = base_spec(
+        launch.home,
         kind,
         executable,
         launch.project,
@@ -495,7 +733,7 @@ pub(crate) fn build_resume_command(
                 "stream-json".into(),
                 "--verbose".into(),
                 "--permission-mode".into(),
-                "acceptEdits".into(),
+                claude_mode(launch.permission),
                 "--allowedTools".into(),
                 "Bash(mpw:*)".into(),
             ];
@@ -509,11 +747,12 @@ pub(crate) fn build_resume_command(
                 "--settings".into(),
                 claude_settings_json().into(),
                 "--permission-mode".into(),
-                "acceptEdits".into(),
+                claude_mode(launch.permission),
                 "--allowedTools".into(),
                 "Bash(mpw:*)".into(),
             ]);
             if let Some(prompt) = prompt {
+                args.push("--".into());
                 args.push(prompt.into());
             }
             spec.args = args;
@@ -584,12 +823,116 @@ pub(crate) fn spawn_headless(spec: &CommandSpec) -> Result<Child> {
 mod tests {
     use super::*;
 
+    fn home() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(&dir.path().join("home")).unwrap();
+        (dir, home)
+    }
+
+    fn free(kind: RunnerKind, permission: PermissionMode, home: &Home) -> CommandSpec {
+        build_free_command(&FreeLaunch {
+            home,
+            kind,
+            executable: Path::new("agent"),
+            project: Path::new("/tmp/project"),
+            cwd: Path::new("/tmp/project"),
+            cli: Path::new("/tmp/bin/mpw"),
+            dispatch: "dsp-00112233445566778899aabbccddeeff",
+            permission,
+            model: None,
+            prompt: Some("hello"),
+            resume: None,
+            add_dir: None,
+            hooks: true,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn every_mode_maps_to_the_providers_own_flag() {
+        let (_dir, home) = home();
+        for (mode, claude, agy) in [
+            (PermissionMode::Ask, "default", vec![]),
+            (PermissionMode::Plan, "plan", vec!["--mode", "plan"]),
+            (
+                PermissionMode::AutoEdit,
+                "acceptEdits",
+                vec!["--mode", "accept-edits"],
+            ),
+            (PermissionMode::Auto, "auto", vec!["--mode", "auto"]),
+            (
+                PermissionMode::Full,
+                "bypassPermissions",
+                vec!["--dangerously-skip-permissions"],
+            ),
+        ] {
+            let spec = free(RunnerKind::Claude, mode, &home);
+            assert_eq!(spec.args[0], "--permission-mode");
+            assert_eq!(spec.args[1], claude);
+            assert_eq!(spec.args[spec.args.len() - 2..], ["--", "hello"]);
+            let mut expected = agy;
+            expected.extend(["-i", "hello"]);
+            assert_eq!(free(RunnerKind::Agy, mode, &home).args, expected);
+        }
+        for other in ["bypassPermissions", "dontAsk", "manual", "", "Full"] {
+            assert!(
+                serde_json::from_value::<PermissionMode>(json!(other)).is_err(),
+                "{other}"
+            );
+        }
+        assert!(PermissionMode::Full.args(RunnerKind::Codex).is_err());
+    }
+
+    #[test]
+    fn full_access_needs_a_worktree_and_a_confirmation() {
+        let full = Some(PermissionMode::Full);
+        assert!(check_full_access(full, false, true).is_err());
+        assert!(check_full_access(full, true, false).is_err());
+        check_full_access(full, true, true).unwrap();
+        check_full_access(Some(PermissionMode::Ask), false, false).unwrap();
+    }
+
+    #[test]
+    fn claude_gets_the_login_folder_of_mpw_and_agy_gets_no_trick() {
+        let (_dir, home) = home();
+        let claude = free(RunnerKind::Claude, PermissionMode::Ask, &home);
+        let (_, dir) = claude
+            .env_set
+            .iter()
+            .find(|(key, _)| key == "CLAUDE_CONFIG_DIR")
+            .unwrap();
+        assert!(Path::new(dir).starts_with(home.root().join("agents")));
+        let agy = free(RunnerKind::Agy, PermissionMode::Ask, &home);
+        for name in ["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"] {
+            assert!(!agy.env_set.iter().any(|(key, _)| key == name), "{name}");
+        }
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE",
+            "CLAUDE_CODE_API_KEY_FD",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "claude_code_oauth_token",
+        ] {
+            assert!(credential_variable(name), "{name}");
+        }
+        assert!(!credential_variable("PATH"));
+        assert!(!credential_variable("ANTHROPIC_MODEL"));
+    }
+
     #[test]
     fn builds_claude_and_codex_resume_commands() {
         let project = Path::new("/tmp/project");
         let worktree = Path::new("/tmp/project/.mindplace/worktrees/task");
         let cli = Path::new("/tmp/bin/mpw");
+        let (_dir, home) = home();
         let launch = ResumeLaunch {
+            home: &home,
+            permission: None,
             project,
             worktree,
             cli,
@@ -645,7 +988,10 @@ mod tests {
 
     #[test]
     fn inserts_model_and_effort_before_positional_arguments() {
+        let (_dir, home) = home();
         let launch = Launch {
+            home: &home,
+            permission: None,
             project: Path::new("/tmp/project"),
             worktree: Path::new("/tmp/project/task"),
             cli: Path::new("/tmp/bin/mpw"),

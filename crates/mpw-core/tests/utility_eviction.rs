@@ -93,6 +93,8 @@ fn ledger_entry(
             review_findings_by_clause,
             first_pass_ci,
         },
+        mode: None,
+        place: None,
     }
 }
 

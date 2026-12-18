@@ -148,6 +148,12 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
+/// One `MPW_HOME` for this test process, so no test touches the real one.
+fn home() -> &'static Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
 fn cli(root: &Path) -> Command {
     let binary = if Path::new(MPW).is_file() {
         PathBuf::from(MPW)
@@ -159,6 +165,7 @@ fn cli(root: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .current_dir(root)
+        .env("MPW_HOME", home())
         .env_remove("MPW_PROJECT")
         .env_remove("MPW_DISPATCH");
     command

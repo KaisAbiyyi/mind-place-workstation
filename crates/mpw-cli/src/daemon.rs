@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 const HELP: &str = "\
 USAGE:
-  mpw daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
+  mpw daemon serve (--home <dir> | --project <dir>) [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
   mpw daemon dispatch <task> --owner <name> --runner <copy-prompt|claude|codex|agy|orca> --checks <file>
     [--mode <headless|pty>] [--cols <n>] [--rows <n>] [--source <id>] [--lease-ms <milliseconds>] [--project <dir>]
     [--model <id>] [--effort <low|medium|high>] [--template-version <id>]
@@ -89,6 +89,8 @@ pub fn run(items: &[String]) -> Result<String> {
                     mode,
                     cols,
                     rows,
+                    permission: None,
+                    confirm_full_access: false,
                 },
             )?
         }
@@ -120,6 +122,7 @@ pub fn run(items: &[String]) -> Result<String> {
                     cols,
                     rows,
                     lease_ms,
+                    confirm_full_access: false,
                 },
             )?
         }

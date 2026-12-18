@@ -180,6 +180,8 @@ fn uses_fractional_days_and_preserves_overrides_and_manual_corrections() {
         usage: Default::default(),
         estimated_cost_usd: Some(14.0),
         review: Default::default(),
+        mode: None,
+        place: None,
     };
     db.ingest(&entry, false).unwrap();
     let pace = db.pace(&config, NOW).unwrap().pop().unwrap();

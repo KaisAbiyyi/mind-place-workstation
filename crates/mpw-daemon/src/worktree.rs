@@ -35,6 +35,15 @@ pub(crate) fn directory(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn ensure(root: &Path, path: &Path, no_hooks: &Path) -> Result<()> {
+    ensure_branch(root, path, no_hooks, "task")
+}
+
+/// The worktree of one free session, on its own `mpw/session/*` branch.
+pub(crate) fn ensure_session(root: &Path, path: &Path, no_hooks: &Path) -> Result<()> {
+    ensure_branch(root, path, no_hooks, "session")
+}
+
+fn ensure_branch(root: &Path, path: &Path, no_hooks: &Path, kind: &str) -> Result<()> {
     let root_git = git_path(root, "--git-dir", no_hooks)?;
     if root_git.canonicalize().ok() != root.join(".git").canonicalize().ok()
         || !root.join(".git").is_dir()
@@ -49,7 +58,7 @@ pub(crate) fn ensure(root: &Path, path: &Path, no_hooks: &Path) -> Result<()> {
         .file_name()
         .and_then(OsStr::to_str)
         .expect("hashed filename");
-    let branch = format!("mpw/task/{hash}");
+    let branch = format!("mpw/{kind}/{hash}");
     if fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
         let branch_ref = format!("refs/heads/{branch}");
         let existing = git(root, no_hooks)?
@@ -102,7 +111,7 @@ fn git_path(root: &Path, flag: &str, no_hooks: &Path) -> Result<PathBuf> {
     ))
 }
 
-fn git(root: &Path, no_hooks: &Path) -> Result<Command> {
+pub(crate) fn git(root: &Path, no_hooks: &Path) -> Result<Command> {
     let mut command = Command::new(crate::runner::executable("git", None)?);
     command
         .current_dir(root)
@@ -116,7 +125,7 @@ fn git(root: &Path, no_hooks: &Path) -> Result<Command> {
     Ok(command)
 }
 
-fn checked(output: Output, action: &str) -> Result<String> {
+pub(crate) fn checked(output: Output, action: &str) -> Result<String> {
     if !output.status.success() {
         return Err(MpwError::Unavailable(format!(
             "git {action}: {}",

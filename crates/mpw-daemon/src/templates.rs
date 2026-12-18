@@ -111,20 +111,6 @@ fn template_record(prefix: &str, id: &str, previous: Option<&str>, text: String)
     }
 }
 
-fn session_id(timestamp: i64) -> Result<String> {
-    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes[6..]).map_err(unavailable)?;
-    bytes[..6].copy_from_slice(&(timestamp as u64).to_be_bytes()[2..]);
-    let mut value = u128::from_be_bytes(bytes);
-    let mut output = ['0'; 26];
-    for digit in output.iter_mut().rev() {
-        *digit = char::from(ALPHABET[(value & 31) as usize]);
-        value >>= 5;
-    }
-    Ok(output.into_iter().collect())
-}
-
 impl Runtime {
     fn template_history(&self, project: &str) -> Result<Vec<Version>> {
         let mut index = SqliteStore::open_in_memory()?;
@@ -187,7 +173,7 @@ impl Runtime {
             .map(|node| node.created_at_ms)
             .max()
             .unwrap_or_default();
-        let session = session_id(SystemClock.now_ms().max(last.saturating_add(1)))?;
+        let session = crate::registry::ulid(SystemClock.now_ms().max(last.saturating_add(1)))?;
         let version = session.to_ascii_lowercase();
         let record = template_record(&prefix, &version, edit.previous.as_deref(), edit.text);
         op_log::append_records(&self.project, &session, &[record])?;

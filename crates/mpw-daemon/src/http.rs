@@ -194,7 +194,7 @@ impl Server {
             None => None,
         };
         let runtime = cli
-            .map(|cli| Runtime::open(&config.project, cli, address))
+            .map(|cli| Runtime::open(&config.project, cli, address, None))
             .transpose()?;
         Ok(Self {
             listener,
