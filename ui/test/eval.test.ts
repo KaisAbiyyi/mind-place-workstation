@@ -197,7 +197,8 @@ async function studio(fake: Fake = evalFake(), options: MountOptions = {}) {
   const host = createHost();
   const handle = mount(host.el, client, { ...base, ...options });
   await settle();
-  host.root.byFid("tab:eval").click();
+  host.root.byFid("tab:settings").click();
+  host.root.byFid("subtab:eval").click();
   await settle();
   return { ...host, handle, fake };
 }
@@ -230,7 +231,8 @@ test("a read-only client gets a clear message instead of evaluation controls", a
   const host = createHost();
   const handle = mount(host.el, fakeClient().client, base);
   await settle();
-  host.root.byFid("tab:eval").click();
+  host.root.byFid("tab:settings").click();
+  host.root.byFid("subtab:eval").click();
   await settle();
   assert.match(host.root.text(), /Evaluasi butuh klien operator/);
   assert.equal(host.root.byAttr("type", "password").length, 0);
@@ -238,17 +240,18 @@ test("a read-only client gets a clear message instead of evaluation controls", a
   handle.destroy();
 });
 
-test("Evaluasi is a third tab with arrow-key navigation that wraps and keeps focus", async () => {
+test("Evaluasi is a part of Pengaturan with arrow-key navigation that keeps focus", async () => {
   const { root, doc, handle } = await studio();
-  assert.deepEqual(root.byAttr("role", "tab").map((tab) => tab.text()), ["Beranda", "Proyek", "Evaluasi"]);
-  assert.equal(root.byFid("tab:eval").attributes["aria-selected"], "true");
-  root.byFid("tab:eval").key("ArrowRight");
+  assert.deepEqual(root.byClass("mpw-tab--sub").map((tab) => tab.text()), ["Agent", "Lokasi data", "Evaluasi", "Tentang"]);
+  assert.equal(root.byFid("tab:settings").attributes["aria-selected"], "true");
+  assert.equal(root.byFid("subtab:eval").attributes["aria-selected"], "true");
+  root.byFid("subtab:eval").key("ArrowRight");
   await settle();
-  assert.equal(root.byFid("tab:home").attributes["aria-selected"], "true");
-  assert.equal(doc.activeElement?.attributes["data-fid"], "tab:home");
-  root.byFid("tab:home").key("ArrowLeft");
+  assert.equal(root.byFid("subtab:about").attributes["aria-selected"], "true");
+  assert.equal(doc.activeElement?.attributes["data-fid"], "subtab:about");
+  root.byFid("subtab:about").key("ArrowLeft");
   await settle();
-  assert.equal(root.byFid("tab:eval").attributes["aria-selected"], "true");
+  assert.equal(root.byFid("subtab:eval").attributes["aria-selected"], "true");
   handle.destroy();
 });
 
@@ -257,7 +260,8 @@ test("the credential and the open experiment survive a switch of tab and of lang
   assert.match(root.text(), /Setup Eksperimen/);
   root.byFid("tab:home").click();
   await settle();
-  root.byFid("tab:eval").click();
+  root.byFid("tab:settings").click();
+  root.byFid("subtab:eval").click();
   await settle();
   assert.equal(root.byAttr("type", "password").length, 0, "still connected");
   assert.match(root.text(), /Simpan Setup/);

@@ -3,10 +3,12 @@ export { mount } from "./app.ts";
 export { CATALOGS, createTranslator } from "./i18n.ts";
 export type { MessageKey, Translator } from "./i18n.ts";
 export type { MountTarget } from "./dom.ts";
+export type * from "./workspace-types.ts";
 export type {
   ChainEntry,
   DaemonClient,
   DaemonHealth,
+  DesktopHost,
   EvalClient,
   EvalExperiment,
   EvalExperimentSummary,
