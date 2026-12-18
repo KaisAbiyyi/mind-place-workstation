@@ -2,20 +2,26 @@
 //!
 //! Loopback HTTP, managed worktrees, headless runners and the worker Stop-gate.
 
+pub mod agents;
 pub mod board;
 mod chat;
 pub mod client;
+mod connections;
 pub mod eval_api;
 pub mod home;
 pub mod http;
+mod init;
 mod operator;
 pub mod orca;
 mod process;
 pub mod pty;
 pub mod registry;
+mod rules;
 pub mod runner;
 pub mod runtime;
+mod sessions;
 mod templates;
+pub mod workspace;
 mod worktree;
 
 use mpw_core::{bootstrap_manifest, MpwError, PortKind, Result};
@@ -151,14 +157,14 @@ where
     let service = DaemonService::new(DaemonConfig::default())?;
     match flag.as_ref().map(|s| s.as_ref()) {
         None => Ok(format!(
-            "mpw-daemon {} (use `serve --project <dir>` to run the daemon)",
+            "mpw-daemon {} (use `serve --home <dir>` or `serve --project <dir>` to run the daemon)",
             DAEMON_VERSION
         )),
         Some("--version" | "-V") => Ok(format!("mpw-daemon {}", DAEMON_VERSION)),
         Some("--health-json") => serde_json::to_string_pretty(&service.health())
             .map_err(|err| MpwError::ContractViolation(err.to_string())),
         Some("--help" | "-h") => Ok(
-            "Usage: mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]\n       mpw-daemon [--version | --health-json | --help]"
+            "Usage: mpw-daemon serve (--home <dir> | --project <dir>) [--bind <addr>] [--ui <dir>] [--eval-root <dir>]\n       mpw-daemon [--version | --health-json | --help]"
                 .to_string(),
         ),
         Some(other) => Err(MpwError::InvalidInput(format!(

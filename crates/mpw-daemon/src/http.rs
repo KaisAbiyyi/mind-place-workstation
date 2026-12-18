@@ -14,6 +14,8 @@
 //! Routes: `/health`, `/v1/home`, `/v1/projects/<id>`,
 //! `/v1/projects/<id>/lanes/<lane>?offset=&limit=`,
 //! `/v1/projects/<id>/tasks/<kind>/<name>` and `/v1/projects/<id>/rules/budget`.
+//! A workspace (`serve --home`) adds `/v1/workspace/projects`, `/v1/projects/<id>/connections`
+//! and the owner routes in `workspace.rs`.
 
 use crate::board::Board;
 use crate::eval_api::{self, EvalService};
@@ -21,8 +23,10 @@ use crate::runtime::{
     decode, DispatchRequest, HookRequest, PtyCloseRequest, PtyInputRequest, PtyResizeRequest,
     ResumeRequest, Runtime,
 };
+use crate::workspace::{Open, Workspace};
 use crate::{validate_loopback_bind, DaemonConfig, DaemonService};
 use mpw_core::{MpwError, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -130,6 +134,9 @@ pub struct ServerConfig {
     /// Folder holding the evaluation experiments (`/v1/operator/eval/*`). Defaults to
     /// `<project>/.mindplace/eval`. Only used when the owner runtime is enabled.
     pub eval_root: Option<PathBuf>,
+    /// `MPW_HOME`: serve every project of its registry instead of one folder. `project` is
+    /// then only an older setup's project to take over, and may be empty.
+    pub home: Option<PathBuf>,
 }
 
 /// A bound listener, ready to run.
@@ -138,14 +145,58 @@ pub struct Server {
     shared: Arc<Shared>,
 }
 
+/// A single project folder, or a workspace with a registry of them.
+enum Served {
+    Project {
+        board: Board,
+        project: PathBuf,
+        runtime: Option<Arc<Runtime>>,
+    },
+    Workspace(Arc<Workspace>),
+}
+
+impl Served {
+    fn authorize_owner(&self, token: &str) -> bool {
+        match self {
+            Self::Project { runtime, .. } => runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.authorize_owner(token)),
+            Self::Workspace(workspace) => workspace.authorize_owner(token),
+        }
+    }
+
+    fn has_operator(&self) -> bool {
+        !matches!(self, Self::Project { runtime: None, .. })
+    }
+
+    /// The runtime of a project, found in a workspace by `find`.
+    fn runtime(&self, find: impl FnOnce(&Workspace) -> Result<Arc<Open>>) -> Result<Arc<Runtime>> {
+        match self {
+            Self::Project { runtime, .. } => runtime
+                .clone()
+                .ok_or_else(|| MpwError::Unavailable("the daemon is read-only".into())),
+            Self::Workspace(workspace) => Ok(Arc::clone(&find(workspace)?.runtime)),
+        }
+    }
+
+    /// Runs a read on the board of one project, with the id its store knows.
+    fn board<T>(&self, id: &str, read: impl FnOnce(&Board, &str) -> Result<T>) -> Result<T> {
+        match self {
+            Self::Project { board, .. } => read(board, id),
+            Self::Workspace(workspace) => {
+                let open = workspace.project(id)?;
+                read(&open.board, &workspace.topic(&open, id)?)
+            }
+        }
+    }
+}
+
 struct Shared {
-    board: Board,
+    served: Served,
     ui_dir: Option<PathBuf>,
     allow_origins: Vec<String>,
     port: u16,
     bind_addr: String,
-    project: PathBuf,
-    runtime: Option<Arc<Runtime>>,
     eval: Option<Arc<EvalService>>,
 }
 
@@ -162,7 +213,15 @@ impl Server {
 
     fn bind_with_runtime(config: ServerConfig, cli: Option<PathBuf>) -> Result<Self> {
         validate_loopback_bind(&config.bind_addr)?;
-        let board = Board::open(&config.project)?;
+        if config.home.is_some() && cli.is_none() {
+            return Err(MpwError::InvalidInput(
+                "a workspace needs the owner runtime".into(),
+            ));
+        }
+        let board = match &config.home {
+            Some(_) => None,
+            None => Some(Board::open(&config.project)?),
+        };
         let ui_dir =
             match config.ui_dir {
                 Some(dir) => Some(dir.canonicalize().map_err(|err| {
@@ -180,10 +239,14 @@ impl Server {
                 let root = config
                     .eval_root
                     .clone()
-                    .unwrap_or_else(|| config.project.join(".mindplace").join("eval"));
+                    .unwrap_or_else(|| match &config.home {
+                        Some(home) => home.join("eval"),
+                        None => config.project.join(".mindplace").join("eval"),
+                    });
                 let root = std::path::absolute(root)
                     .map_err(|err| MpwError::InvalidInput(format!("eval root: {err}")))?;
-                let project = std::path::absolute(&config.project)
+                // Checkouts must not lie inside this folder.
+                let project = std::path::absolute(config.home.as_ref().unwrap_or(&config.project))
                     .map_err(|err| MpwError::InvalidInput(format!("project: {err}")))?;
                 Some(Arc::new(EvalService::new(
                     root,
@@ -193,23 +256,33 @@ impl Server {
             }
             None => None,
         };
-        let runtime = cli
-            .map(|cli| Runtime::open(&config.project, cli, address, None))
-            .transpose()?;
+        let served = match (board, cli) {
+            (Some(board), cli) => Served::Project {
+                board,
+                runtime: cli
+                    .map(|cli| Runtime::open(&config.project, cli, address, None))
+                    .transpose()?,
+                project: config.project,
+            },
+            (None, cli) => Served::Workspace(Workspace::open(
+                config.home.as_deref().expect("checked above"),
+                cli.expect("checked above"),
+                address,
+                Some(config.project.as_path()).filter(|path| !path.as_os_str().is_empty()),
+            )?),
+        };
         Ok(Self {
             listener,
             shared: Arc::new(Shared {
-                board,
                 ui_dir,
                 allow_origins: config.allow_origins,
                 port: address.port(),
-                bind_addr: if runtime.is_some() {
+                bind_addr: if served.has_operator() {
                     address.to_string()
                 } else {
                     config.bind_addr
                 },
-                project: config.project,
-                runtime,
+                served,
                 eval,
             }),
         })
@@ -369,6 +442,8 @@ fn body_limit(path: &str) -> usize {
     match path {
         "/v1/operator/eval/contracts/save" => MAX_CONTRACT_BODY_BYTES,
         "/v1/operator/eval/contracts/import" => MAX_IMPORT_BODY_BYTES,
+        "/v1/operator/workspace/projects/init/apply"
+        | "/v1/operator/workspace/projects/init/survey" => MAX_IMPORT_BODY_BYTES,
         _ => MAX_BODY_BYTES,
     }
 }
@@ -413,9 +488,9 @@ fn handle(shared: &Shared, stream: &mut RequestIo) -> std::io::Result<()> {
         return operator(shared, &request, stream, host);
     }
     if request.method == "POST" {
-        return match shared.runtime.as_ref() {
-            Some(runtime) => mutate(runtime, &request, stream),
-            None => json_error(stream, 405, "MPW_INVALID_INPUT", "only GET is allowed", &[]),
+        return match shared.served.has_operator() {
+            true => mutate(&shared.served, &request, stream),
+            false => json_error(stream, 405, "MPW_INVALID_INPUT", "only GET is allowed", &[]),
         };
     }
     let mut extra: Vec<(&str, String)> = Vec::new();
@@ -460,7 +535,8 @@ fn operator(
     stream: &mut RequestIo,
     host: &str,
 ) -> std::io::Result<()> {
-    let Some(runtime) = &shared.runtime else {
+    let served = &shared.served;
+    if !served.has_operator() {
         return json_error(
             stream,
             404,
@@ -468,7 +544,7 @@ fn operator(
             "operator API not available",
             &[],
         );
-    };
+    }
     if request
         .origin
         .as_ref()
@@ -477,7 +553,7 @@ fn operator(
             .auth
             .as_deref()
             .and_then(|auth| auth.strip_prefix("Bearer "))
-            .is_some_and(|token| runtime.authorize_owner(token))
+            .is_some_and(|token| served.authorize_owner(token))
     {
         return json_error(
             stream,
@@ -527,37 +603,89 @@ fn operator(
             Err((status, code, message)) => json_error(stream, status, code, &message, &[]),
         };
     }
+    let parts: Vec<&str> = path.split('/').collect();
+    let json_body = request.content_type.as_deref() == Some("application/json");
+    if let Served::Workspace(workspace) = served {
+        let answer = match request.method.as_str() {
+            "GET" => workspace.get(&parts),
+            "POST" if json_body => workspace.post(&parts, &request.body),
+            _ => None,
+        };
+        if let Some(result) = answer {
+            return mutation_response(stream, result);
+        }
+    }
     let result = match request.method.as_str() {
-        "GET" => match path.split('/').collect::<Vec<_>>().as_slice() {
-            ["task", project, kind, name] if slug(project) && slug(kind) && slug(name) => {
-                runtime.operator_task(&format!("{project}/{kind}/{name}"))
-            }
-            ["pace"] => runtime.operator_pace(),
+        "GET" => match parts.as_slice() {
+            ["task", project, kind, name] if slug(project) && slug(kind) && slug(name) => served
+                .runtime(|workspace| workspace.project(project))
+                .and_then(|runtime| runtime.operator_task(&format!("{project}/{kind}/{name}"))),
+            ["pace"] => match served {
+                Served::Workspace(workspace) => workspace.pace(),
+                Served::Project { .. } => served
+                    .runtime(|_| unreachable!("a single project"))
+                    .and_then(|runtime| runtime.operator_pace()),
+            },
             ["chat"] => Ok(crate::chat::capabilities()),
-            ["chat", id] => runtime.chat.result(id),
-            ["templates", project] if slug(project) => runtime.operator_templates(project),
+            ["chat", id] => chat_result(served, id),
+            ["templates", project] if slug(project) => served
+                .runtime(|workspace| workspace.project(project))
+                .and_then(|runtime| runtime.operator_templates(project)),
             ["terminal", dispatch] => number_u64(request, "offset", 0)
+                .and_then(|offset| Ok((offset, number_u64(request, "wait_ms", 0)?)))
                 .map_err(|(_, _, message)| MpwError::InvalidInput(message))
-                .and_then(|offset| runtime.pty_read(dispatch, offset, 0)),
+                .and_then(|(offset, wait_ms)| match served {
+                    Served::Workspace(workspace) => workspace.terminal(dispatch, offset, wait_ms),
+                    Served::Project { .. } => served
+                        .runtime(|_| unreachable!("a single project"))?
+                        .pty_read(dispatch, offset, wait_ms),
+                }),
             _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
         },
-        "POST" if request.content_type.as_deref() == Some("application/json") => match path {
-            "dispatch" => {
-                decode::<DispatchRequest>(&request.body).and_then(|body| runtime.dispatch(body))
+        "POST" if json_body => {
+            // What the request is about says which project it goes to.
+            let target = || decode::<Target>(&request.body);
+            let by_task =
+                || target().and_then(|body| served.runtime(|work| work.task_project(&body.task)));
+            let by_dispatch = || {
+                target().and_then(|body| served.runtime(|work| work.by_dispatch(&body.dispatch)))
+            };
+            let by_project =
+                || target().and_then(|body| served.runtime(|work| work.project(&body.project)));
+            match path {
+                "dispatch" => by_task().and_then(|runtime| {
+                    runtime.dispatch(decode::<DispatchRequest>(&request.body)?)
+                }),
+                "input" => decode::<PtyInputRequest>(&request.body).and_then(|body| match served {
+                    Served::Workspace(workspace) => workspace.input(body),
+                    Served::Project { .. } => by_dispatch()?.pty_input(body),
+                }),
+                "resize" => {
+                    by_dispatch().and_then(|runtime| runtime.pty_resize(decode(&request.body)?))
+                }
+                "close" => {
+                    by_dispatch().and_then(|runtime| runtime.pty_close(decode(&request.body)?))
+                }
+                "resume" => by_dispatch()
+                    .and_then(|runtime| runtime.resume(decode::<ResumeRequest>(&request.body)?)),
+                "done" => {
+                    by_task().and_then(|runtime| runtime.operator_done(decode(&request.body)?))
+                }
+                "complete" => {
+                    by_task().and_then(|runtime| runtime.operator_complete(decode(&request.body)?))
+                }
+                "rework" => {
+                    by_task().and_then(|runtime| runtime.operator_rework(decode(&request.body)?))
+                }
+                "templates" => {
+                    by_project().and_then(|runtime| runtime.save_template(decode(&request.body)?))
+                }
+                "chat" => {
+                    by_project().and_then(|runtime| runtime.start_chat(decode(&request.body)?))
+                }
+                _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
             }
-            "input" => {
-                decode::<PtyInputRequest>(&request.body).and_then(|body| runtime.pty_input(body))
-            }
-            "resume" => {
-                decode::<ResumeRequest>(&request.body).and_then(|body| runtime.resume(body))
-            }
-            "done" => decode(&request.body).and_then(|body| runtime.operator_done(body)),
-            "complete" => decode(&request.body).and_then(|body| runtime.operator_complete(body)),
-            "rework" => decode(&request.body).and_then(|body| runtime.operator_rework(body)),
-            "templates" => decode(&request.body).and_then(|body| runtime.save_template(body)),
-            "chat" => decode(&request.body).and_then(|body| runtime.start_chat(body)),
-            _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
-        },
+        }
         _ => {
             return json_error(
                 stream,
@@ -571,11 +699,36 @@ fn operator(
     mutation_response(stream, result)
 }
 
-fn mutate(
-    runtime: &Arc<Runtime>,
-    request: &Request,
-    stream: &mut RequestIo,
-) -> std::io::Result<()> {
+/// The fields of a request that say which project it is about. The real type checks the rest.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Target {
+    task: String,
+    dispatch: String,
+    project: String,
+}
+
+/// A chat answer by its id, wherever it was asked.
+fn chat_result(served: &Served, id: &str) -> Result<Value> {
+    match served {
+        Served::Project { .. } => served
+            .runtime(|_| unreachable!("a single project"))?
+            .chat
+            .result(id),
+        Served::Workspace(workspace) => {
+            let mut last = Err(MpwError::InvalidInput("unknown chat".into()));
+            for open in workspace.opened()? {
+                last = open.runtime.chat.result(id);
+                if last.is_ok() {
+                    break;
+                }
+            }
+            last
+        }
+    }
+}
+
+fn mutate(served: &Served, request: &Request, stream: &mut RequestIo) -> std::io::Result<()> {
     if request.origin.is_some() {
         return json_error(
             stream,
@@ -607,36 +760,60 @@ fn mutate(
             &[],
         );
     }
-    let result = match request.path.as_str() {
-        "/v1/dispatch" if runtime.authorize_owner(token) => {
-            decode::<DispatchRequest>(&request.body).and_then(|body| runtime.dispatch(body))
+    if request.path == "/v1/hooks" {
+        let result = decode::<HookRequest>(&request.body).and_then(|body| match served {
+            Served::Project { .. } => served
+                .runtime(|_| unreachable!("a single project"))?
+                .hook(token, body),
+            Served::Workspace(workspace) => workspace.hook(token, body),
+        });
+        return mutation_response(stream, result);
+    }
+    if !matches!(
+        request.path.as_str(),
+        "/v1/dispatch" | "/v1/resume" | "/v1/pty/input" | "/v1/pty/resize" | "/v1/pty/close"
+    ) {
+        return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]);
+    }
+    // The CLI holds the token of its own project, also when a workspace serves it.
+    let runtime = match served {
+        Served::Project { runtime, .. } => runtime
+            .clone()
+            .filter(|runtime| runtime.authorize_owner(token)),
+        Served::Workspace(workspace) => workspace
+            .by_token(token)
+            .ok()
+            .flatten()
+            .map(|open| Arc::clone(&open.runtime)),
+    };
+    let body = &request.body;
+    let result = match (runtime, request.path.as_str()) {
+        (None, _) => Err(MpwError::ContractViolation(
+            "invalid daemon owner credential".into(),
+        )),
+        (Some(runtime), "/v1/dispatch") => {
+            decode::<DispatchRequest>(body).and_then(|body| runtime.dispatch(body))
         }
-        "/v1/resume" if runtime.authorize_owner(token) => {
-            decode::<ResumeRequest>(&request.body).and_then(|body| runtime.resume(body))
+        (Some(runtime), "/v1/resume") => {
+            decode::<ResumeRequest>(body).and_then(|body| runtime.resume(body))
         }
-        "/v1/pty/input" if runtime.authorize_owner(token) => {
-            decode::<PtyInputRequest>(&request.body).and_then(|body| runtime.pty_input(body))
+        (Some(runtime), "/v1/pty/input") => {
+            decode::<PtyInputRequest>(body).and_then(|body| runtime.pty_input(body))
         }
-        "/v1/pty/resize" if runtime.authorize_owner(token) => {
-            decode::<PtyResizeRequest>(&request.body).and_then(|body| runtime.pty_resize(body))
+        (Some(runtime), "/v1/pty/resize") => {
+            decode::<PtyResizeRequest>(body).and_then(|body| runtime.pty_resize(body))
         }
-        "/v1/pty/close" if runtime.authorize_owner(token) => {
-            decode::<PtyCloseRequest>(&request.body).and_then(|body| runtime.pty_close(body))
+        (Some(runtime), _) => {
+            decode::<PtyCloseRequest>(body).and_then(|body| runtime.pty_close(body))
         }
-        "/v1/dispatch" | "/v1/resume" | "/v1/pty/input" | "/v1/pty/resize" | "/v1/pty/close" => {
-            Err(MpwError::ContractViolation(
-                "invalid daemon owner credential".into(),
-            ))
-        }
-        "/v1/hooks" => {
-            decode::<HookRequest>(&request.body).and_then(|body| runtime.hook(token, body))
-        }
-        _ => return json_error(stream, 404, "MPW_INVALID_INPUT", "not found", &[]),
     };
     mutation_response(stream, result)
 }
 
 fn mutation_response(stream: &mut RequestIo, result: Result<Value>) -> std::io::Result<()> {
+    // Starting a runner or running git can outlast the connection deadline, and the work is
+    // already done: the answer gets a deadline of its own.
+    stream.deadline = Instant::now() + IO_TIMEOUT;
     match result {
         Ok(value) => respond(
             stream,
@@ -709,58 +886,85 @@ fn api(shared: &Shared, request: &Request) -> std::result::Result<Value, ApiErro
         ["health"] => {
             let service = DaemonService::new(DaemonConfig {
                 bind_addr: shared.bind_addr.clone(),
-                state_dir: shared.project.join(if shared.runtime.is_some() {
-                    crate::runtime::STATE_DIR
-                } else {
-                    ".mindplace/runtime"
-                }),
+                state_dir: match &shared.served {
+                    Served::Workspace(workspace) => workspace.state_dir(),
+                    Served::Project {
+                        project, runtime, ..
+                    } => project.join(if runtime.is_some() {
+                        crate::runtime::STATE_DIR
+                    } else {
+                        ".mindplace/runtime"
+                    }),
+                },
             })
             .map_err(|err| api_error(&err))?;
             let mut health = serde_json::to_value(service.health()).unwrap_or_default();
-            health["status"] = json!(if shared.runtime.is_some() {
+            health["status"] = json!(if shared.served.has_operator() {
                 "running"
             } else {
                 "read-only"
             });
             Ok(health)
         }
-        ["v1", "sessions"] => shared
-            .runtime
-            .as_ref()
-            .ok_or_else(not_found)?
-            .sessions()
-            .map_err(|err| api_error(&err)),
+        ["v1", "workspace", "projects"] => match &shared.served {
+            Served::Workspace(workspace) => {
+                workspace.projects(false).map_err(|err| api_error(&err))
+            }
+            Served::Project { .. } => Err(not_found()),
+        },
+        ["v1", "sessions"] => match &shared.served {
+            Served::Workspace(workspace) => workspace.cli_sessions(),
+            Served::Project { runtime, .. } => runtime.as_ref().ok_or_else(not_found)?.sessions(),
+        }
+        .map_err(|err| api_error(&err)),
         ["v1", "pty", dispatch] => {
             let offset = number_u64(request, "offset", 0)?;
             let wait_ms = number_u64(request, "wait_ms", 0)?;
-            shared
-                .runtime
-                .as_ref()
-                .ok_or_else(not_found)?
-                .pty_read(dispatch, offset, wait_ms)
-                .map_err(|err| api_error(&err))
+            match &shared.served {
+                Served::Workspace(workspace) => workspace.public_read(dispatch, offset, wait_ms),
+                Served::Project { runtime, .. } => runtime
+                    .as_ref()
+                    .ok_or_else(not_found)?
+                    .pty_read(dispatch, offset, wait_ms),
+            }
+            .map_err(|err| api_error(&err))
         }
-        ["v1", "home"] => shared.board.home(now_ms()).map_err(|err| api_error(&err)),
+        ["v1", "home"] => match &shared.served {
+            Served::Workspace(workspace) => workspace.home_view(now_ms()),
+            Served::Project { board, .. } => board.home(now_ms()),
+        }
+        .map_err(|err| api_error(&err)),
         ["v1", "projects", id] if slug(id) => shared
-            .board
-            .project(id, now_ms())
+            .served
+            .board(id, |board, id| board.project(id, now_ms()))
             .map_err(|err| api_error(&err)),
+        ["v1", "projects", id, "connections"] if slug(id) => match &shared.served {
+            Served::Workspace(workspace) => {
+                workspace.connections(id).map_err(|err| api_error(&err))
+            }
+            Served::Project { .. } => Err(not_found()),
+        },
         ["v1", "projects", id, "tasks", kind, name] if slug(id) && slug(kind) && slug(name) => {
             shared
-                .board
-                .task(id, &format!("{id}/{kind}/{name}"), now_ms())
+                .served
+                .board(id, |board, id| {
+                    board.task(id, &format!("{id}/{kind}/{name}"), now_ms())
+                })
                 .map_err(|err| api_error(&err))
         }
-        ["v1", "projects", id, "rules", "budget"] if slug(id) => {
-            shared.board.rules_budget(id).map_err(|err| api_error(&err))
-        }
+        ["v1", "projects", id, "rules", "budget"] if slug(id) => shared
+            .served
+            .board(id, |board, id| board.rules_budget(id))
+            .map_err(|err| api_error(&err)),
         ["v1", "projects", id, "lanes", lane] if slug(id) => {
             let offset = number(request, "offset", 0)?;
             let limit = number(request, "limit", 5)?.clamp(1, MAX_PAGE);
             let lane = lane.replace('-', "_");
             shared
-                .board
-                .lane(id, &lane, offset, limit, now_ms())
+                .served
+                .board(id, |board, id| {
+                    board.lane(id, &lane, offset, limit, now_ms())
+                })
                 .map_err(|err| api_error(&err))
         }
         _ => Err(not_found()),
@@ -881,7 +1085,7 @@ fn respond(
     stream.flush()
 }
 
-/// `mpw-daemon serve --project <dir> [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
+/// `mpw-daemon serve (--home <dir> | --project <dir>) [--bind <addr>] [--ui <dir>] [--eval-root <dir>]
 /// [--allow-origin <origin>]`. Without `--eval-root`, `MPW_EVAL_ROOT` names it.
 pub fn serve_command<I, S>(args: I) -> Result<std::convert::Infallible>
 where
@@ -894,12 +1098,14 @@ where
         ui_dir: None,
         allow_origins: Vec::new(),
         eval_root: None,
+        home: None,
     };
     let mut args = args.into_iter();
     let mut project = None;
     while let Some(flag) = args.next() {
         let value = || MpwError::InvalidInput(format!("{} needs a value", flag.as_ref()));
         match flag.as_ref() {
+            "--home" => config.home = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
             "--project" => project = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
             "--bind" => config.bind_addr = args.next().ok_or_else(value)?.as_ref().to_owned(),
             "--ui" => config.ui_dir = Some(PathBuf::from(args.next().ok_or_else(value)?.as_ref())),
@@ -911,14 +1117,21 @@ where
                 .push(args.next().ok_or_else(value)?.as_ref().to_owned()),
             other => {
                 return Err(MpwError::InvalidInput(format!(
-                    "unknown option '{other}'; usage: mpw-daemon serve --project <dir> \
+                    "unknown option '{other}'; usage: mpw-daemon serve (--home <dir> | --project <dir>) \
                      [--bind <addr>] [--ui <dir>] [--eval-root <dir>] [--allow-origin <origin>]"
                 )))
             }
         }
     }
-    config.project =
-        project.ok_or_else(|| MpwError::InvalidInput("--project <dir> is required".into()))?;
+    config.project = match project {
+        Some(project) => project,
+        None if config.home.is_some() => PathBuf::new(),
+        None => {
+            return Err(MpwError::InvalidInput(
+                "--home <dir> or --project <dir> is required".into(),
+            ))
+        }
+    };
     if config.eval_root.is_none() {
         config.eval_root = std::env::var_os("MPW_EVAL_ROOT")
             .filter(|value| !value.is_empty())
@@ -932,11 +1145,18 @@ where
         crate::runner::executable("mpw", None).unwrap_or(sibling)
     };
     let server = Server::bind_runtime(config, cli)?;
-    println!(
-        "mpw-daemon API on http://{} (project {})",
-        server.local_addr(),
-        server.shared.project.display()
-    );
+    match &server.shared.served {
+        Served::Project { project, .. } => println!(
+            "mpw-daemon API on http://{} (project {})",
+            server.local_addr(),
+            project.display()
+        ),
+        Served::Workspace(workspace) => println!(
+            "mpw-daemon API on http://{} (workspace {})",
+            server.local_addr(),
+            workspace.root().display()
+        ),
+    }
     let _ = std::io::stdout().flush();
     server.run()
 }
