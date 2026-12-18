@@ -235,7 +235,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
               h(
                 "fieldset",
                 { class: "mpw-draft", attrs: { "data-draft": index, "data-keep": String(draft.keep.on()) } },
-                h("legend", { class: "mpw-meta" }, t("init.rule.source", {
+                h("legend", { class: "mpw-meta" }, t(draft.source.start_line === draft.source.end_line ? "init.rule.source.line" : "init.rule.source", {
                   path: draft.source.path, from: draft.source.start_line, to: draft.source.end_line,
                 })),
                 draft.keep.node,
@@ -277,6 +277,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       exclude.length === 0 || !now.new_repository
         ? null
         : h("p", { class: "mpw-meta" }, t("init.commit.excluded", { files: exclude.join(", ") })),
+      now.store ? null : h("p", { class: "mpw-meta" }, t("init.commit.store")),
       h("p", { class: "mpw-meta" }, t("init.commit.message", { message: now.commit_message })),
       now.git === "dirty" ? h("p", { class: "mpw-meta", attrs: { "data-dirty": "true" } }, t("init.commit.dirty", { count: now.changes })) : null,
       now.identity.ready

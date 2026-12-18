@@ -372,11 +372,11 @@ test("full access is refused in the project folder and needs a fresh yes in a wo
 
 test("the list shows every session; a full access one keeps its warning, and resuming it asks again", async (context) => {
   const view = await open(context, workingWorld({
-    sessions: [session({ mode: "full" }), session({ id: "01OLD", provider: "agy", alive: false, status: "done", finished_at_ms: NOW - HOUR })],
+    sessions: [session({ mode: "full" }), session({ id: "01OLD", provider: "agy", alive: false, status: "failed", note: "daemon_stopped", finished_at_ms: NOW - HOUR })],
   }));
   await view.press("tab:sessions");
   assert.match(view.root.byAttr("data-list", "sessions-active")[0]?.text() ?? "", /Claude Code · Demo folder.*Full access.*berjalan 1 jam/);
-  assert.match(view.root.byAttr("data-list", "sessions-past")[0]?.text() ?? "", /Antigravity/);
+  assert.match(view.root.byAttr("data-list", "sessions-past")[0]?.text() ?? "", /Antigravity.*Terhenti/);
   await view.press("session:01SESSION");
   assert.match(view.root.text(), /berjalan tanpa pertanyaan izin/);
   assert.match(view.root.text(), /halo dari program/);
@@ -434,6 +434,7 @@ test("a change shows the contradiction warnings before anything is saved", async
   const view = await rulesPage(context, workingWorld({ issues: [{ severity: "warning", message: "says the opposite of R-002" }] }));
   const current = chain().find((entry) => entry.effective)!;
   await view.press(`rule:${current.key}`);
+  assert.match(view.root.byFid(`rule:${current.key}`).text(), /versi 2/, "a replacement counts on");
   assert.match(view.root.text(), /Pernah gagal/);
   assert.match(view.root.text(), /Human — Owner/);
   await view.press("rule-change");

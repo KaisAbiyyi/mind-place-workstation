@@ -17,11 +17,14 @@ const STATUS: Readonly<Record<string, readonly [MessageKey, Tone]>> = {
   working: ["session.status.working", "ok"],
   waiting: ["session.status.waiting", "warn"],
   done: ["session.status.done", "default"],
+  stopped: ["session.status.stopped", "default"],
   failed: ["session.status.failed", "warn"],
 };
 
 export function sessionTag(env: Env, session: WorkspaceSession): DomNode {
-  const [key, tone] = STATUS[session.status] ?? (["session.status.done", "default"] as const);
+  // Closing the app ends its sessions; that is not the agent failing.
+  const status = session.note === "daemon_stopped" ? "stopped" : session.status;
+  const [key, tone] = STATUS[status] ?? (["session.status.done", "default"] as const);
   return tag(env.dom, env.i18n.t(key), tone, { "data-status": session.status });
 }
 

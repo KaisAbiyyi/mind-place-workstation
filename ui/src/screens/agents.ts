@@ -28,7 +28,7 @@ function facts(env: Env, agent: AgentStatus): DomNode {
   const rows: [string, string | null][] = [
     [t("agent.version"), agent.version],
     [t("agent.path"), agent.path],
-    [t("agent.method"), agent.auth_method],
+    [t("agent.method"), agent.auth_method === "none" ? null : agent.auth_method],
     [t("agent.where"), agent.state === "missing" ? null : t(`agent.isolation.${agent.isolation}`)],
     [
       t("agent.expires"),

@@ -24,6 +24,19 @@ export function labelOf(chain: readonly ChainEntry[], key: string): string {
   return entry === undefined ? codeOf(key) : entryLabel(entry);
 }
 
+/**
+ * The number of a version: a replacement is a record of its own, so its own revision starts at
+ * one again. It counts on from the longest line of versions it replaces.
+ */
+export function versionOf(chain: readonly ChainEntry[], entry: ChainEntry, seen: readonly string[] = []): number {
+  const older = entry.supersedes
+    .filter((key) => key !== entry.key && !seen.includes(key))
+    .map((key) => chain.find((item) => item.key === key))
+    .filter((item): item is ChainEntry => item !== undefined)
+    .map((item) => versionOf(chain, item, [...seen, entry.key]));
+  return entry.rev + Math.max(0, ...older);
+}
+
 /** The newest rule in effect: what the project page says changed last. */
 export function chainSummary(chain: readonly ChainEntry[]): { label: string; title: string } | null {
   const entry = chain.find((item) => item.effective);
@@ -50,7 +63,7 @@ function chainList(env: Env, chain: readonly ChainEntry[], selected: string | nu
     listRow(env.dom, {
       title: `${entryLabel(entry)}  ${entry.title}`,
       meta: [
-        i18n.t("rules.version", { rev: entry.rev }),
+        i18n.t("rules.version", { rev: versionOf(chain, entry) }),
         entry.supersedes.length === 0
           ? null
           : i18n.t("rules.replaces", { keys: [...new Set(entry.supersedes.map((key) => labelOf(chain, key)))].join(", ") }),
@@ -169,7 +182,7 @@ function chainGraph(env: Env, chain: readonly ChainEntry[]): DomNode {
     }
   }
   const nodes = placed.map(({ entry, column, row }) => {
-    const note = `${i18n.t(stateKey(entry))} · ${i18n.t("rules.version", { rev: entry.rev })}`;
+    const note = `${i18n.t(stateKey(entry))} · ${i18n.t("rules.version", { rev: versionOf(chain, entry) })}`;
     return svg(
       "g",
       {
@@ -239,7 +252,7 @@ function versionDetail(env: Env, chain: readonly ChainEntry[], selected: string 
   );
   return card(
     env.dom,
-    { title: `${entryLabel(entry)}  ${entry.title}`, titleId: "mpw-version", subtitle: i18n.t("rules.version", { rev: entry.rev }) },
+    { title: `${entryLabel(entry)}  ${entry.title}`, titleId: "mpw-version", subtitle: i18n.t("rules.version", { rev: versionOf(chain, entry) }) },
     older.length === 0
       ? h("p", { class: "mpw-meta" }, i18n.t("rules.detail.first"))
       : h(
