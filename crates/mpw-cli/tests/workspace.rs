@@ -681,6 +681,7 @@ fn a_file_left_out_after_a_failed_first_commit_is_not_committed() {
     assert!(git(&path, &["diff", "--cached", "--name-only"]).contains("secret.txt"));
 
     fs::remove_file(branch_lock(&path.join(".git"))).unwrap();
+    let survey = world.post("workspace/projects/init/survey", json!({ "id": id }));
     world.post(
         "workspace/projects/init/apply",
         json!({ "id": id, "exclude": ["secret.txt"] }),
@@ -690,6 +691,10 @@ fn a_file_left_out_after_a_failed_first_commit_is_not_committed() {
         tree.contains("a.txt") && !tree.contains("secret.txt"),
         "{tree}"
     );
+    // The store of the failed attempt goes in too, and the page had listed it.
+    let mut listed: Vec<_> = survey["commit_files"].as_array().unwrap().clone();
+    listed.retain(|file| file != "secret.txt");
+    assert_eq!(json!(listed), json!(tree.lines().collect::<Vec<_>>()));
     assert_eq!(
         git(&path, &["status", "--porcelain"]).trim(),
         "?? secret.txt"
@@ -716,6 +721,28 @@ fn a_retry_commits_the_log_of_the_attempt_that_failed() {
         "{tree}"
     );
     assert_eq!(git(&path, &["status", "--porcelain"]).trim(), "");
+}
+
+#[test]
+fn the_page_lists_the_store_files_a_retry_commits() {
+    let world = World::new();
+    let path = world.folder("ignored");
+    fs::write(path.join(".gitignore"), ".mindplace/\n").unwrap();
+    git(&path, &["init", "-q", "--initial-branch=main"]);
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "first"]);
+    let id = world.add(&path);
+    fs::write(branch_lock(&path.join(".git")), "").unwrap();
+    world.refused("workspace/projects/init/apply", json!({ "id": id }));
+    fs::remove_file(branch_lock(&path.join(".git"))).unwrap();
+
+    let survey = world.post("workspace/projects/init/survey", json!({ "id": id }));
+    world.post("workspace/projects/init/apply", json!({ "id": id }));
+    let committed = git(&path, &["show", "--name-only", "--format=", "HEAD"]);
+    let committed: Vec<_> = committed.lines().collect();
+    assert_eq!(committed.len(), 3, "{committed:?}");
+    assert_eq!(survey["commit_files"], json!(committed));
+    assert_eq!(survey["commit_total"], 3);
 }
 
 #[test]

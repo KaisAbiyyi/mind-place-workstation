@@ -287,7 +287,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
 
   function review(now: InitSurvey, ui: Panel): DomNode {
     const files = now.commit_files.filter((file) =>
-      file === ".gitignore" || !exclude.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry)));
+      file === ".gitignore" || file.startsWith(".mindplace/") || !exclude.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry)));
     const total = now.new_repository ? now.commit_total - (now.commit_files.length - files.length) : now.commit_total;
     return card(
       env.dom,

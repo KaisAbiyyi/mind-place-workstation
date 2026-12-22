@@ -498,7 +498,7 @@ fn first_commit_files(root: &Path, home: &Home, id: &str, ignore: &str) -> Resul
 /// Paths of a `-z` listing. A nested repository is listed as a folder and is left out.
 fn listed(text: &str) -> Vec<String> {
     text.split('\0')
-        .filter(|path| !path.is_empty() && !path.ends_with('/') && !path.starts_with(".mindplace/"))
+        .filter(|path| !path.is_empty() && !path.ends_with('/'))
         .map(str::to_owned)
         .collect()
 }
@@ -558,7 +558,10 @@ pub(crate) fn survey(home: &Home, entry: &Entry, ignore: Option<&str>) -> Result
         }
         files
     } else {
-        vec![".gitignore".to_owned()]
+        let mut files = vec![".gitignore".to_owned()];
+        // What an earlier attempt, or another clone, left in the store goes in as well.
+        files.extend(uncommitted_store_files(&git)?);
+        files
     };
     let total = files.len();
     files.sort();
@@ -1121,6 +1124,20 @@ fn store_files(root: &Path) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// The files of the store that the last commit does not have, ignored ones too.
+fn uncommitted_store_files(git: &Git<'_>) -> Result<Vec<String>> {
+    let mut pending = Vec::new();
+    for path in store_files(git.root)? {
+        if git
+            .ask(&["cat-file", "-e", &format!("HEAD:{path}")])?
+            .is_none()
+        {
+            pending.push(path);
+        }
+    }
+    Ok(pending)
+}
+
 /// A commit of MPW's files only, on a repository with the owner's work in it. It is built in an
 /// index of its own, so nothing the owner staged or changed can get in; the owner's index then
 /// learns just these files.
@@ -1178,14 +1195,7 @@ fn commit_own_files(
     ));
     // Also the files of an earlier attempt that did not reach its commit.
     let mut pending: BTreeSet<String> = written.iter().cloned().collect();
-    for path in store_files(git.root)? {
-        if git
-            .ask(&["cat-file", "-e", &format!("HEAD:{path}")])?
-            .is_none()
-        {
-            pending.insert(path);
-        }
-    }
+    pending.extend(uncommitted_store_files(git)?);
     for path in &pending {
         let sha = store(&fs::read(git.root.join(path)).map_err(unavailable)?)?;
         changes.push((path.clone(), Some(sha.clone()), Some(sha)));

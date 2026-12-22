@@ -240,6 +240,22 @@ test("login shows the provider's own terminal; what it says about itself follows
   assert.match(view.root.text(), /claude\.ai/);
 });
 
+test("Home redrawing for new data leaves the login terminal scrolled where it was", async (context) => {
+  let drawn = 0;
+  const view = await open(context, fakeWorkspace(), { refreshMs: 20 }, {
+    // Every look brings something new, so the page is drawn again each time.
+    home: async () => ({ ...home(), needs_you: home().needs_you.slice(0, ++drawn % 2) }),
+  });
+  await view.press("login:claude");
+  const scroller = view.root.byClass("mpw-term__scroll")[0]!;
+  Object.assign(scroller, { scrollTop: 400, scrollHeight: 900, clientHeight: 100 });
+  const before = drawn;
+  await view.later();
+  assert.ok(drawn > before + 1, "the home data was read again");
+  assert.equal(view.root.byClass("mpw-term__scroll")[0], scroller);
+  assert.equal(scroller.scrollTop, 400);
+});
+
 test("logout asks first, and a system login asks for an explicit yes", async (context) => {
   const view = await open(context, fakeWorkspace({ agents: [agent({ state: "ready" }), agy({ state: "ready" })] }));
   await view.press("tab:settings");
@@ -362,12 +378,12 @@ test("what the owner typed in .gitignore stays when the plan arrives, with the p
 test("a cut scan and plan entries that match nothing are said; a folder left out takes its files", async (context) => {
   const fake = fakeWorkspace({
     projects: [folder],
-    plan: { ...plan, exclude: ["pribadi/"], exclude_unmatched: ["*.log"] },
+    plan: { ...plan, exclude: ["pribadi/", ".mindplace/"], exclude_unmatched: ["*.log"] },
   });
   const look = fake.api.survey;
   fake.api.survey = async (token, id, gitignore) => ({
     ...(await look(token, id, gitignore)), truncated: true,
-    commit_files: [".gitignore", "pribadi/a.txt", "pribadi/b.txt", "tetap.txt"], commit_total: 4,
+    commit_files: [".gitignore", ".mindplace/log/a.jsonl", "pribadi/a.txt", "pribadi/b.txt", "tetap.txt"], commit_total: 5,
   });
   const view = await open(context, fake);
   await view.press("tab:projects");
@@ -375,8 +391,9 @@ test("a cut scan and plan entries that match nothing are said; a folder left out
   assert.match(view.root.text(), /Folder terlalu besar/);
   assert.match(view.root.byAttr("data-unmatched", "true")[0]!.text(), /\*\.log/);
   const commit = view.root.byAttr("data-commit", "true")[0]!.text();
-  assert.ok(commit.includes("2 file masuk commit") && commit.includes("tetap.txt"), commit);
-  assert.ok(!commit.includes("pribadi"), commit);
+  // The project log goes in whatever the plan says.
+  assert.ok(commit.includes("3 file masuk commit") && commit.includes("tetap.txt") && commit.includes(".mindplace/log/a.jsonl"), commit);
+  assert.ok(!commit.includes("pribadi/a.txt"), commit);
 });
 
 test("an existing repository: the owner's changes are named, and a missing author is asked for", async (context) => {
