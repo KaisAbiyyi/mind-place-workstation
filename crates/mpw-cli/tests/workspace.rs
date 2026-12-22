@@ -1072,6 +1072,39 @@ fn one_damaged_log_does_not_hide_the_other_projects() {
 }
 
 #[test]
+fn a_damaged_project_keeps_its_ids_while_others_are_set_up() {
+    let mut world = World::new();
+    let (first, _) = world.ready("one/garden");
+    // A folder whose id is not its name, as after a rename.
+    let (renamed, renamed_id) = world.ready("two/orchard");
+    let renamed_log = fs::read_dir(renamed.join(".mindplace/log"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = fs::read_to_string(&renamed_log).unwrap();
+    fs::write(&renamed_log, text.replace("orchard/", "meadow/")).unwrap();
+    assert_eq!(world.public("/v1/projects/meadow").0, 200);
+    // Of the first log nothing can be read; the second only has one bad file beside it.
+    for log in fs::read_dir(first.join(".mindplace/log")).unwrap() {
+        fs::write(log.unwrap().path(), "not a record\n").unwrap();
+    }
+    let bad = renamed.join(".mindplace/log/01ARZ3NDEKTSV4RRFFQ69G5F01.jsonl");
+    fs::write(&bad, "not a record\n").unwrap();
+    // After a restart neither of the two opens at all.
+    world.stop();
+    world.start(&[]);
+
+    for (folder, topic) in [("three/garden", "garden-2"), ("four/meadow", "meadow-2")] {
+        let (_, id) = world.ready(folder);
+        assert_eq!(world.project(&id)["topics"], json!([topic]));
+    }
+    fs::remove_file(bad).unwrap();
+    assert_eq!(world.project(&renamed_id)["topics"], json!(["meadow"]));
+}
+
+#[test]
 fn the_project_of_an_older_setup_joins_the_list_once() {
     let old = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(old.path()).unwrap();

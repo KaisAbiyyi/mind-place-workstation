@@ -750,9 +750,21 @@ impl Workspace {
             ));
         }
         let mut taken = BTreeSet::new();
-        for open in self.opened()? {
-            // A project whose log cannot be read does not stop the others being set up.
-            taken.extend(topics(&open.entry.path).unwrap_or_default());
+        // Ids a damaged log may hold, which its folder name is the best guess for.
+        let mut guessed = BTreeSet::new();
+        for other in self.registry.entries()? {
+            if other.id == entry.id || other.state != ProjectState::Ready {
+                continue;
+            }
+            // A project whose log cannot be read does not stop the others being set up, but
+            // its ids stay its own for the day the log is repaired.
+            match topics(&other.path) {
+                Ok(found) => taken.extend(found),
+                Err(_) => {
+                    taken.extend(readable_topics(&other.path));
+                    guessed.insert(init::free_topic(&other.name, &BTreeSet::new()));
+                }
+            }
         }
         if let Some(clash) = topics(&entry.path)
             .unwrap_or_default()
@@ -763,6 +775,7 @@ impl Workspace {
                 "another project on the list already uses the id {clash}"
             )));
         }
+        taken.extend(guessed);
         let prepared = init::prepare(&self.home, &entry, request)?;
         let applied = init::apply(&self.home, &entry, request, &prepared, &taken);
         let ready = Entry {
@@ -900,6 +913,28 @@ fn topics(root: &Path) -> Result<BTreeSet<String>> {
         .into_iter()
         .map(|project| project.id)
         .collect())
+}
+
+/// The ids named by the lines of a damaged log that still read as records.
+fn readable_topics(root: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let Ok(logs) = std::fs::read_dir(root.join(".mindplace/log")) else {
+        return found;
+    };
+    for log in logs.flatten() {
+        let Ok(bytes) = std::fs::read(log.path()) else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let key = serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|record| record["key"].as_str().map(str::to_owned));
+            if let Some((topic, _)) = key.as_deref().and_then(|key| key.split_once('/')) {
+                found.insert(topic.to_owned());
+            }
+        }
+    }
+    found
 }
 
 /// Puts the one project of a WP24 setup on the list. It is ready as it is when it was in use,

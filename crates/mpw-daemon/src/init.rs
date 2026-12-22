@@ -1007,7 +1007,7 @@ fn write_store(
 }
 
 /// A project id from the folder name that no other project uses.
-fn free_topic(name: &str, taken: &BTreeSet<String>) -> String {
+pub(crate) fn free_topic(name: &str, taken: &BTreeSet<String>) -> String {
     let mut base: String = name
         .to_lowercase()
         .split(|ch: char| !ch.is_ascii_alphanumeric())
