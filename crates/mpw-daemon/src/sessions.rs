@@ -77,6 +77,9 @@ struct Session {
     cwd: PathBuf,
     state: SessionState,
     started_at_ms: i64,
+    /// When the state last changed.
+    #[serde(default)]
+    updated_at_ms: Option<i64>,
     #[serde(default)]
     finished_at_ms: Option<i64>,
     #[serde(default)]
@@ -154,15 +157,34 @@ fn finish(mut spawned: SpawnedPty) -> Option<u32> {
     code
 }
 
+/// When the program of a session that lost its daemon was last known to run: its last state
+/// change or its last output. The time since then, with the app closed, is not work.
+fn last_seen(session: &Session, log: &Path) -> i64 {
+    let output = std::fs::metadata(log)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
+    session
+        .updated_at_ms
+        .max(output)
+        .unwrap_or(session.started_at_ms)
+        .min(SystemClock.now_ms())
+        .max(session.started_at_ms)
+}
+
 impl Sessions {
     pub(crate) fn open(home: &Home, cli: PathBuf) -> Result<Self> {
         let mut known: BTreeMap<String, Session> = home.read(FILE)?;
         // Terminals end with the daemon that held them.
-        for session in known.values_mut() {
+        let mut lost = Vec::new();
+        for (id, session) in &mut known {
             if session.finished_at_ms.is_none() {
+                let log = home.logs().join(format!("{id}.pty.log"));
                 session.state = SessionState::Failed;
-                session.finished_at_ms = Some(SystemClock.now_ms().max(session.started_at_ms));
+                session.finished_at_ms = Some(last_seen(session, &log));
                 session.note = Some("daemon_stopped".into());
+                lost.push((id.clone(), session.clone()));
             }
         }
         let sessions = Self {
@@ -175,6 +197,11 @@ impl Sessions {
         {
             let all = sessions.lock()?;
             sessions.save(&all)?;
+        }
+        for (id, session) in lost {
+            if let Err(err) = sessions.record(&id, &session, true) {
+                eprintln!("ledger intake failed for {id}: {err}");
+            }
         }
         Ok(sessions)
     }
@@ -247,6 +274,7 @@ impl Sessions {
                     "task": null,
                     "status": session.state,
                     "started_at_ms": session.started_at_ms,
+                    "updated_at_ms": session.updated_at_ms.unwrap_or(session.started_at_ms),
                     "finished_at_ms": session.finished_at_ms,
                     "exit_code": session.exit_code,
                     "resume_count": session.resume_count,
@@ -284,6 +312,7 @@ impl Sessions {
             cwd,
             state: SessionState::Working,
             started_at_ms: SystemClock.now_ms(),
+            updated_at_ms: None,
             finished_at_ms: None,
             exit_code: None,
             provider_session_id: None,
@@ -404,7 +433,9 @@ impl Sessions {
                     SessionState::Failed
                 };
                 session.exit_code = code;
-                session.finished_at_ms = Some(SystemClock.now_ms().max(session.started_at_ms));
+                let now = SystemClock.now_ms().max(session.started_at_ms);
+                session.updated_at_ms = Some(now);
+                session.finished_at_ms = Some(now);
                 if let Some(note) = note {
                     session.note = Some(note.into());
                 }
@@ -471,6 +502,7 @@ impl Sessions {
         })?;
         let spec = self.command(id, &session, None, Some(&provider_id), None)?;
         session.state = SessionState::Working;
+        session.updated_at_ms = Some(SystemClock.now_ms());
         session.finished_at_ms = None;
         session.exit_code = None;
         session.note = None;
@@ -492,13 +524,13 @@ impl Sessions {
         after: Ended,
     ) -> Result<Value> {
         let mut logins = self.logins.lock().map_err(unavailable)?;
-        if logins
+        // One at a time. The new one takes the place of an open one, which may belong to a
+        // page that was reloaded or closed and can no longer be reached from a screen.
+        for old in logins
             .values()
-            .any(|login| login.provider == provider && login.handle.is_alive())
+            .filter(|login| login.provider == provider && login.handle.is_alive())
         {
-            return Err(MpwError::NotClaimable(
-                "a login terminal for this provider is already open".into(),
-            ));
+            old.handle.kill()?;
         }
         let id = new_id()?;
         let spawned = pty::spawn(id.clone(), spec, size, None, 0)?;
@@ -559,6 +591,7 @@ impl Sessions {
             self.update(id, |slot| {
                 if let Some(session) = slot {
                     session.state = SessionState::Working;
+                    session.updated_at_ms = Some(SystemClock.now_ms());
                 }
             })?;
         }
@@ -611,8 +644,10 @@ impl Sessions {
         self.session(token)?;
         self.update(token, |slot| {
             if let Some(session) = slot {
-                if session.finished_at_ms.is_none() {
+                // A second report of the same state does not restart its clock.
+                if session.finished_at_ms.is_none() && session.state != state {
                     session.state = state;
+                    session.updated_at_ms = Some(SystemClock.now_ms());
                 }
                 if sid.is_some() {
                     session.provider_session_id = sid;

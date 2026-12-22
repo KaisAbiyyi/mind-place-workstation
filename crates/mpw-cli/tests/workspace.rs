@@ -467,6 +467,33 @@ fn a_login_stays_on_screen_and_belongs_to_the_mpw_profile() {
         assert_eq!(holds(&world.home(), secret), None, "{secret}");
     }
 
+    // A login whose page is gone does not stand in the way of the next one.
+    let login = || {
+        world.post("agents/login", json!({ "provider": "claude" }))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let abandoned = login();
+    world.screen(&abandoned, "CODE-ONLY-ON-SCREEN");
+    let next = login();
+    assert_ne!(next, abandoned);
+    world.screen(&next, "CODE-ONLY-ON-SCREEN");
+    wait_for(|| {
+        let chunk = world.get(&format!("terminal/{abandoned}?offset=0&wait_ms=200"));
+        (chunk["alive"] == false).then_some(())
+    });
+    world.post("close", json!({ "dispatch": next }));
+
+    let marker = world.dir.path().join("out/claude-elsewhere");
+    fs::write(&marker, "").unwrap();
+    let found = world.post("agents/refresh", json!({ "provider": "claude" }));
+    assert_eq!(found["isolation"], "unknown", "{found}");
+    fs::remove_file(&marker).unwrap();
+    let found = world.post("agents/refresh", json!({ "provider": "claude" }));
+    assert_eq!(found["isolation"], "isolated", "{found}");
+    assert_eq!(found["state"], "ready", "{found}");
+
     world.sign_in("agy");
     let warning = world.refused("agents/logout", json!({ "provider": "agy" }));
     assert!(warning.contains("whole system"), "{warning}");
@@ -824,15 +851,22 @@ fn sessions_run_the_official_program_with_the_mode_the_owner_chose() {
     assert_eq!(entry["running"], true);
 
     world.refused("workspace/projects/remove", json!({ "id": project }));
+    std::thread::sleep(Duration::from_millis(1100));
     world.typed(&claude, "ASK");
     wait_for(|| (world.session(&claude)["status"] == "waiting").then_some(()));
+    // Since when it waits, not since when it runs.
+    let waiting = world.session(&claude);
+    let since = waiting["updated_at_ms"].as_i64().unwrap();
+    assert!(since >= waiting["started_at_ms"].as_i64().unwrap() + 1000);
     let (_, home) = world.public("/v1/home");
     assert!(
         home["needs_you"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|item| item["kind"] == "session_waiting" && item["session"] == claude.as_str()),
+            .any(|item| item["kind"] == "session_waiting"
+                && item["session"] == claude.as_str()
+                && item["since_ms"] == since),
         "{home}"
     );
     world.typed(&claude, "EXIT");
@@ -840,9 +874,28 @@ fn sessions_run_the_official_program_with_the_mode_the_owner_chose() {
     world.post("close", json!({ "dispatch": agy }));
     wait_for(|| (world.session(&agy)["alive"] == false).then_some(()));
 
+    // Output of the session that is still running; the ledger counts up to here.
+    world.typed(&full, "ASK");
+    wait_for(|| (world.session(&full)["status"] == "waiting").then_some(()));
+    let worked = world.session(&full);
+    let worked =
+        worked["updated_at_ms"].as_i64().unwrap() - worked["started_at_ms"].as_i64().unwrap();
     world.stop();
+    std::thread::sleep(Duration::from_secs(3));
     world.start(&[]);
     assert_eq!(world.project(&project)["state"], "ready");
+    let ledger = world.get("ledger");
+    let entry = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == full.as_str())
+        .unwrap();
+    let duration = entry["duration_ms"].as_i64().unwrap();
+    assert!(
+        duration >= worked && duration < worked + 2000,
+        "{duration} for {worked}: the time the app was closed is not work"
+    );
     let lost = world.session(&full);
     assert_eq!(lost["status"], "failed");
     assert_eq!(lost["note"], "daemon_stopped");

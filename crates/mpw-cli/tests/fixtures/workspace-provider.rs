@@ -58,7 +58,13 @@ fn main() {
         ["--version"] if claude => return say("2.1.345 (Claude Code)"),
         ["--version"] => return say("1.5.28"),
         ["auth", "status"] if claude => {
-            let dir = config.unwrap().display().to_string().replace('\\', "\\\\");
+            // A marker makes it answer for a login folder that is not the one it was given.
+            let dir = if out().join("claude-elsewhere").is_file() {
+                out()
+            } else {
+                config.unwrap()
+            };
+            let dir = dir.display().to_string().replace('\\', "\\\\");
             say(&format!(
                 "{{\"loggedIn\":{},\"authMethod\":\"{}\",\"email\":\"account@example.test\",\
                  \"orgName\":\"Fixture Org\",\"configDirectory\":\"{dir}\"}}",

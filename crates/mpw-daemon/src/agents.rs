@@ -16,11 +16,13 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
+/// How long the rest of the output is waited for once the program itself has ended.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// The first `agy` with `login`, `login --status` and `logout` (spike S1).
 const AGY_LOGIN_SINCE: [u32; 3] = [1, 5, 28];
 
@@ -242,6 +244,8 @@ impl Agents {
             auth_method: None,
             expires_at: None,
             reason: None,
+            // An earlier check may have found it elsewhere; this one decides again.
+            isolation: isolation(provider),
             ..self.status(provider)?
         };
         let Ok(Some(program)) = provider.runner().program() else {
@@ -328,11 +332,23 @@ impl Agents {
         let Ok(mut child) = command.spawn() else {
             return Ok(None);
         };
-        let mut pipe = child.stdout.take().expect("stdout is piped");
-        let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = (&mut pipe).take(MAX_STATUS_BYTES).read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).into_owned()
+        let mut pipe = child
+            .stdout
+            .take()
+            .expect("stdout is piped")
+            .take(MAX_STATUS_BYTES);
+        // A process the program left running keeps the pipe open, so the output is collected
+        // as it comes and its end is not waited for without limit.
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let (done, drained) = mpsc::channel();
+        let shared = Arc::clone(&output);
+        std::thread::spawn(move || {
+            let mut part = [0u8; 4096];
+            while let Ok(read @ 1..) = pipe.read(&mut part) {
+                let Ok(mut bytes) = shared.lock() else { break };
+                bytes.extend_from_slice(&part[..read]);
+            }
+            let _ = done.send(());
         });
         let deadline = Instant::now() + STATUS_TIMEOUT;
         let code = loop {
@@ -348,7 +364,9 @@ impl Agents {
                 }
             }
         };
-        Ok(Some((code, reader.join().unwrap_or_default())))
+        let _ = drained.recv_timeout(DRAIN_TIMEOUT);
+        let bytes = output.lock().map_err(unavailable)?;
+        Ok(Some((code, String::from_utf8_lossy(&bytes).into_owned())))
     }
 
     /// The official login or logout command, to be run in a terminal the owner uses.
@@ -424,6 +442,26 @@ mod tests {
         assert!(at_least("1.6.0", AGY_LOGIN_SINCE));
         assert!(!at_least("1.5.25", AGY_LOGIN_SINCE));
         assert!(!at_least("1", AGY_LOGIN_SINCE));
+    }
+
+    /// The program ends at once and leaves a child that holds its output open.
+    #[test]
+    fn a_child_that_keeps_the_output_open_does_not_hang_a_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = Agents::new(&Home::open(&dir.path().join("home")).unwrap());
+        let (program, args): (&str, [&str; 2]) = if cfg!(windows) {
+            ("cmd", ["/c", "echo 9.8.7& start /b ping -n 12 127.0.0.1"])
+        } else {
+            ("sh", ["-c", "echo 9.8.7; sleep 12 &"])
+        };
+        let started = Instant::now();
+        let (code, text) = agents
+            .ask(AgentProvider::Agy, Path::new(program), &args)
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(code, Some(0));
+        assert_eq!(version_of(&text).as_deref(), Some("9.8.7"));
     }
 
     #[test]
