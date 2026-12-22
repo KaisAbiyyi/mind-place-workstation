@@ -14,6 +14,7 @@ mod init;
 mod operator;
 pub mod orca;
 mod process;
+pub mod profiles;
 pub mod pty;
 pub mod registry;
 mod rules;

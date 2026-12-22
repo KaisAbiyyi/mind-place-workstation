@@ -5,9 +5,9 @@ import { banner, emptyState, listCard, listRow, tag, technicalDetails, type Tone
 import { terminalView, type TerminalView } from "../terminal/view.ts";
 import type { DaemonClient, TaskItem } from "../types.ts";
 import type {
-  AgentProvider, AgentStatus, PermissionMode, SessionPlace, WorkspaceClient, WorkspaceProject, WorkspaceSession,
+  AgentStatus, PermissionMode, SessionPlace, WorkspaceClient, WorkspaceProject, WorkspaceSession,
 } from "../workspace-types.ts";
-import { MODES, modeName, providerName } from "./agents.ts";
+import { accountChoices, MODES, modeName, providerName, startingAccount, usableAccounts } from "./agents.ts";
 import { fid, heading, type Env } from "./common.ts";
 import { checkbox, field, panel, selectInput, textArea, textInput, type Gate, type Panel } from "./panel.ts";
 import { boardId } from "./workspace-projects.ts";
@@ -71,7 +71,9 @@ export function sessionsScreen(
     task.value = "";
     again();
   });
-  const provider = selectInput(env, "session-provider", again);
+  const account = selectInput(env, "session-account", again);
+  /** The project whose account was filled in. */
+  let accountFor = "";
   const mode = selectInput(env, "session-mode", (value) => {
     modeAsked = value as PermissionMode;
     confirm.set(false);
@@ -126,7 +128,7 @@ export function sessionsScreen(
 
   function form(data: Loaded, ui: Panel): DomNode {
     const ready = data.projects.filter((item) => item.state === "ready");
-    const able = data.agents.filter((agent) => agent.state === "ready");
+    const able = usableAccounts(data.agents).filter((agent) => agent.state === "ready");
     if (ready.length === 0 || able.length === 0) {
       const noProject = ready.length === 0;
       return h(
@@ -142,19 +144,18 @@ export function sessionsScreen(
     }
     const asked = ready.find((item) => item.id === wanted || item.topics.includes(wanted));
     project.choices(ready.map((item) => ({ value: item.id, label: item.name })), asked?.id ?? project.value);
-    provider.choices(data.agents.map((agent) => ({
-      value: agent.provider,
-      label: agent.state === "ready"
-        ? providerName(env, agent.provider)
-        : t("session.provider.off", { provider: providerName(env, agent.provider) }),
-      disabled: agent.state !== "ready",
-    })));
+    const remembered = ready.find((item) => item.id === project.value)?.last_profile;
+    // A project brings its own account; after that the owner's pick stays.
+    const wanted_account = accountFor === project.value && account.value !== "" ? account.value : startingAccount(data.agents, remembered);
+    accountFor = project.value;
+    account.choices(accountChoices(env, data.agents, wanted_account), wanted_account);
     const chosen = ready.find((item) => item.id === project.value);
     if (chosen !== undefined) {
       loadTasks(chosen);
     }
-    const agent = data.agents.find((item) => item.provider === provider.value);
-    const offered = agent?.modes ?? [];
+    const agent = usableAccounts(data.agents).find((item) => item.id === account.value);
+    // Without an account yet, nothing is ruled out.
+    const offered: readonly PermissionMode[] = agent?.modes ?? MODES;
     mode.choices(
       MODES.map((item) => ({
         value: item,
@@ -176,14 +177,17 @@ export function sessionsScreen(
       place = "worktree";
     }
     const refused = full && place === "project";
+    const unready = agent === undefined || agent.state !== "ready";
     return h(
       "section",
       { class: "ui2-card mpw-form", attrs: { "data-form": "session", "aria-label": t("session.new") } },
       h("h3", { class: "ui2-h3" }, t("session.new")),
       field(env, t("session.project"), project),
-      field(env, t("session.provider"), provider),
+      field(env, t("session.account"), account, !unready ? undefined
+        : agent !== undefined ? t("session.account.unready")
+        : account.value !== "" ? t("session.account.lost") : undefined),
       field(env, t("session.mode"), mode, t(`mode.${mode.value as PermissionMode}.hint`)),
-      provider.value === "claude" ? field(env, t("session.model"), model, t("session.model.hint")) : null,
+      agent?.provider === "claude" ? field(env, t("session.model"), model, t("session.model.hint")) : null,
       h(
         "fieldset",
         { class: "mpw-draft" },
@@ -209,15 +213,17 @@ export function sessionsScreen(
         ui.button("session-start", {
           label: t("session.start"),
           variant: "primary",
-          disabled: refused || (full && !confirm.on()),
+          disabled: unready || refused || (full && !confirm.on()),
           onClick: () =>
             ui.act(async (token) => {
+              if (agent === undefined) return;
               const started = await api.start(token, {
                 project: project.value,
-                provider: provider.value as AgentProvider,
+                provider: agent.provider,
+                profile: agent.id,
                 mode: mode.value as PermissionMode,
                 place,
-                ...(provider.value === "claude" && model.value.trim() !== "" ? { model: model.value.trim() } : {}),
+                ...(agent.provider === "claude" && model.value.trim() !== "" ? { model: model.value.trim() } : {}),
                 ...(bound
                   ? { task: task.value, checks: check.value.trim() === "" ? [] : [{ path: check.value.trim() }] }
                   : prompt.value.trim() === "" ? {} : { prompt: prompt.value }),
@@ -246,7 +252,7 @@ export function sessionsScreen(
       env.dom,
       sessions.map((session) =>
         listRow(env.dom, {
-          title: `${providerName(env, session.provider)} · ${session.project_name}`,
+          title: `${session.profile?.label ?? providerName(env, session.provider)} · ${session.project_name}`,
           meta: sessionMeta(env, session),
           tags: [
             ...(session.mode === "full" ? [tag(env.dom, t("mode.full"), "warn")] : []),
@@ -319,16 +325,25 @@ export function sessionScreen(env: Env, gate: Gate, api: WorkspaceClient, id: st
     return terminal;
   }
 
-  const self: Panel = panel<WorkspaceSession | { readonly gone: true }>(env, gate, {
+  type Shown = { readonly session: WorkspaceSession; readonly accounts: readonly AgentStatus[] };
+  const self: Panel = panel<Shown | { readonly gone: true }>(env, gate, {
     pollMs,
     head: () => [heading(env, "h1", "mpw-title", t("session.title"))],
-    load: async (token) => (await api.sessions(token)).find((session) => session.id === id) ?? { gone: true },
-    draw: (session, ui) => {
-      if ("gone" in session) {
+    load: async (token) => {
+      const session = (await api.sessions(token)).find((item) => item.id === id);
+      if (session === undefined) return { gone: true };
+      return { session, accounts: session.alive || !session.resumable ? [] : await api.agents(token) };
+    },
+    draw: (shownNow, ui) => {
+      if ("gone" in shownNow) {
         return [banner(env.dom, { tone: "warn", title: t("session.gone"), message: t("session.gone.body") })];
       }
+      const { session, accounts } = shownNow;
       const full = session.mode === "full";
       const shown = session.terminal !== false;
+      // A session goes back to its own account or not at all.
+      const own = accounts.find((item) => item.id === session.profile?.id);
+      const stuck = own !== undefined && (!own.enabled || (own.state !== "ready" && own.state !== "checking"));
       const note = session.note === "daemon_stopped" || session.note === "closed" || session.note === "could_not_start"
         ? t(`session.note.${session.note}`)
         : session.note;
@@ -337,7 +352,7 @@ export function sessionScreen(env: Env, gate: Gate, api: WorkspaceClient, id: st
         h(
           "div",
           { class: "mpw-row-tags" },
-          h("strong", {}, `${providerName(env, session.provider)} · ${session.project_name}`),
+          h("strong", {}, `${session.profile?.label ?? providerName(env, session.provider)} · ${session.project_name}`),
           sessionTag(env, session),
           h("span", { class: "mpw-meta" }, sessionMeta(env, session)),
         ),
@@ -361,9 +376,9 @@ export function sessionScreen(env: Env, gate: Gate, api: WorkspaceClient, id: st
             : null,
           !session.alive && session.resumable
             ? ui.button("session-resume", {
-                label: t("action.resume"),
+                label: own === undefined ? t("action.resume") : t("session.resume.as", { account: own.label }),
                 variant: "primary",
-                disabled: full && !confirm.on(),
+                disabled: stuck || (full && !confirm.on()),
                 onClick: () =>
                   ui.act(async (token) => {
                     const resumed = await api.resume(token, { id, ...(full ? { confirm_full_access: true } : {}) });
@@ -375,6 +390,9 @@ export function sessionScreen(env: Env, gate: Gate, api: WorkspaceClient, id: st
                     }
                   }),
               })
+            : null,
+          !session.alive && session.resumable && stuck
+            ? h("p", { class: "mpw-meta", attrs: { "data-resume-off": "true" } }, t("session.resume.account", { account: own.label }))
             : null,
           !session.alive && !session.resumable ? h("p", { class: "mpw-meta" }, t("session.notResumable")) : null,
           task === null ? null : ui.button("session-task", { label: t("session.openTask"), onClick: () => env.nav.openTask(task) }),

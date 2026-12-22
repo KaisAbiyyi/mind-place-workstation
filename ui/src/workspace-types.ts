@@ -22,11 +22,27 @@ export interface WorkspaceProject {
   readonly path: string;
   readonly added_at_ms: number;
   readonly error: string | null;
+  /** The account used here last (`MPW-WP26`). */
+  readonly last_profile?: string | null;
+}
+
+/** An account as sessions and the ledger name it. */
+export interface AccountRef {
+  readonly id: string;
+  readonly label: string;
 }
 
 export interface AgentStatus {
+  readonly id: string;
   readonly provider: AgentProvider;
-  readonly profile: string;
+  readonly kind: "isolated" | "system";
+  readonly label: string;
+  /** `false` once it was detached from Mind Place. */
+  readonly enabled: boolean;
+  /** Nobody was ever seen signed in to it; it is attached the first time it is ready. */
+  readonly pending: boolean;
+  /** The terminal login folder this separate login was offered for. */
+  readonly found_as: string | null;
   readonly path: string | null;
   readonly version: string | null;
   readonly state: "checking" | "missing" | "signed_out" | "ready" | "unknown";
@@ -44,6 +60,7 @@ export interface WorkspaceSession {
   readonly project: string;
   readonly project_name: string;
   readonly provider: string;
+  readonly profile?: AccountRef | null;
   readonly mode: PermissionMode | null;
   readonly model: string | null;
   readonly place: SessionPlace;
@@ -125,6 +142,7 @@ export interface InitApply {
 export interface StartSession {
   readonly project: string;
   readonly provider: AgentProvider;
+  readonly profile?: string;
   readonly mode: PermissionMode;
   readonly place: SessionPlace;
   readonly model?: string;
@@ -141,6 +159,7 @@ export interface LedgerEntry {
   readonly task: string;
   readonly free: boolean;
   readonly provider: string;
+  readonly profile?: AccountRef | null;
   readonly source: string;
   readonly mode: PermissionMode | null;
   readonly place: string | null;
@@ -199,14 +218,22 @@ export interface ConnectionsView {
 
 export interface WorkspaceSettings {
   readonly default_mode: PermissionMode;
+  readonly setup_skipped?: boolean;
+  readonly claude_missing?: boolean;
   readonly home: string;
   readonly version: string;
   readonly daemon: string;
 }
 
 export interface AgentRequest {
-  readonly provider: AgentProvider;
+  readonly profile: string;
   readonly confirm_system?: boolean;
+}
+
+/** A terminal login that was found and has no separate login in Mind Place yet. */
+export interface Candidate {
+  readonly folder: string;
+  readonly suggested_label: string;
 }
 
 /** One method per route. Every method but `connections` carries the operator token. */
@@ -216,7 +243,7 @@ export interface WorkspaceClient {
   add(token: string, path: string): Promise<unknown>;
   remove(token: string, id: string): Promise<unknown>;
   survey(token: string, id: string, gitignore?: string): Promise<InitSurvey>;
-  startPlan(token: string, request: { readonly id: string; readonly provider: AgentProvider }): Promise<{ readonly id: string }>;
+  startPlan(token: string, request: { readonly id: string; readonly provider: AgentProvider; readonly profile?: string }): Promise<{ readonly id: string }>;
   plan(token: string, id: string): Promise<InitPlan | null>;
   apply(token: string, request: InitApply): Promise<unknown>;
   settings(token: string): Promise<WorkspaceSettings>;
@@ -224,7 +251,15 @@ export interface WorkspaceClient {
   agents(token: string): Promise<readonly AgentStatus[]>;
   login(token: string, request: AgentRequest): Promise<{ readonly id: string }>;
   logout(token: string, request: AgentRequest): Promise<{ readonly id: string }>;
-  refreshAgent(token: string, provider: AgentProvider): Promise<unknown>;
+  refreshAgent(token: string, profile: string): Promise<unknown>;
+  /** Looks for terminal logins; changes nothing. */
+  detectAccounts(token: string): Promise<readonly Candidate[]>;
+  createAccount(token: string, request: { readonly provider: AgentProvider; readonly label?: string; readonly found_as?: string }): Promise<AgentStatus>;
+  /** "Later", for the accounts that were found. */
+  skipSetup(token: string): Promise<unknown>;
+  enableAccount(token: string, profile: string): Promise<unknown>;
+  disableAccount(token: string, profile: string): Promise<unknown>;
+  renameAccount(token: string, profile: string, label: string): Promise<unknown>;
   sessions(token: string): Promise<readonly WorkspaceSession[]>;
   start(token: string, request: StartSession): Promise<{ readonly id: string }>;
   resume(token: string, request: { readonly id: string; readonly confirm_full_access?: boolean }): Promise<{ readonly id: string }>;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createHttpDaemonClient, mount, type DaemonClient, type MountOptions, type OperatorClient } from "../src/index.ts";
 import type {
-  AgentStatus, ConnectionsView, InitPlan, InitSurvey, LedgerView, WorkspaceClient, WorkspaceProject, WorkspaceSession,
+  AgentStatus, Candidate, ConnectionsView, InitPlan, InitSurvey, LedgerView, WorkspaceClient, WorkspaceProject, WorkspaceSession,
 } from "../src/workspace-types.ts";
 import { splitCommand } from "../src/screens/connections.ts";
 import { createHost, settle, type FakeNode } from "./fake-dom.ts";
@@ -12,12 +12,12 @@ const TOKEN = "owner-token-value";
 
 function agent(over: Partial<AgentStatus> = {}): AgentStatus {
   return {
-    provider: "claude", profile: "default", path: "C:/bin/claude.exe", version: "2.5.0", state: "signed_out", auth_method: "none",
+    id: "claude", provider: "claude", kind: "isolated", label: "Claude Code", enabled: true, pending: false, found_as: null, path: "C:/bin/claude.exe", version: "2.5.0", state: "signed_out", auth_method: "none",
     expires_at: null, isolation: "isolated", reason: null, modes: ["ask", "plan", "auto_edit", "auto", "full"], checked_at_ms: NOW, ...over,
   };
 }
 const agy = (over: Partial<AgentStatus> = {}): AgentStatus =>
-  agent({ provider: "agy", path: "C:/bin/agy.exe", version: "1.5.28", isolation: "system", modes: ["ask", "plan", "auto_edit", "full"], ...over });
+  agent({ id: "agy", provider: "agy", kind: "system", label: "Antigravity", path: "C:/bin/agy.exe", version: "1.5.28", isolation: "system", modes: ["ask", "plan", "auto_edit", "full"], ...over });
 
 const folder: WorkspaceProject = {
   id: "01REGISTERED", name: "kebun", state: "registered", topics: [], path: "D:/kebun", added_at_ms: NOW, error: null,
@@ -50,6 +50,8 @@ const plan: InitPlan = {
 interface World {
   projects: WorkspaceProject[];
   agents: AgentStatus[];
+  candidates: Candidate[];
+  skipped: boolean;
   sessions: WorkspaceSession[];
   plan: InitPlan | null;
   ledger: LedgerView;
@@ -61,7 +63,7 @@ interface World {
 /** A workspace in memory that records every call with its arguments, token first. */
 function fakeWorkspace(over: Partial<World> = {}) {
   const world: World = {
-    projects: [], agents: [agent(), agy()], sessions: [], plan: null, ledger: { entries: [], pace: [] },
+    projects: [], agents: [agent(), agy()], candidates: [], skipped: false, sessions: [], plan: null, ledger: { entries: [], pace: [] },
     connections: { skills: [], mcp: [], problems: [] }, issues: [], alive: true, ...over,
   };
   const calls: [string, ...unknown[]][] = [];
@@ -89,12 +91,26 @@ function fakeWorkspace(over: Partial<World> = {}) {
     apply: log("apply", () => {
       world.projects = world.projects.map((item) => (item.id === folder.id ? { ...item, state: "ready" as const, topics: ["kebun"] } : item));
     }),
-    settings: log("settings", () => ({ default_mode: "plan" as const, home: "C:/data/mpw", version: "0.1.0", daemon: "C:/app/mpw.exe" })),
+    settings: log("settings", () => ({
+      default_mode: "plan" as const, home: "C:/data/mpw", version: "0.1.0", daemon: "C:/app/mpw.exe", setup_skipped: world.skipped,
+    })),
     saveSettings: log("saveSettings", () => ({})),
     agents: log("agents", () => world.agents),
     login: log("login", () => ({ id: "01LOGIN" })),
     logout: log("logout", () => ({ id: "01LOGOUT" })),
     refreshAgent: log("refreshAgent", () => undefined),
+    detectAccounts: log("detectAccounts", () => world.candidates),
+    createAccount: log("createAccount", (_t: string, request: { label?: string }) => {
+      const made = agent({ id: "made", label: request.label ?? "Claude B" });
+      world.agents = [...world.agents, made];
+      return made;
+    }),
+    skipSetup: log("skipSetup", () => {
+      world.skipped = true;
+    }),
+    enableAccount: log("enableAccount", () => undefined),
+    disableAccount: log("disableAccount", () => undefined),
+    renameAccount: log("renameAccount", () => undefined),
     sessions: log("sessions", () => world.sessions),
     start: log("start", () => ({ id: "01SESSION" })),
     resume: log("resume", (_t: string, request: { id: string }) => ({ id: request.id })),
@@ -230,7 +246,7 @@ test("a missing program gets the official install hint and no login; an old one 
 test("login shows the provider's own terminal; what it says about itself follows", async (context) => {
   const view = await open(context);
   await view.press("login:claude");
-  assert.deepEqual(view.of("login"), [[TOKEN, { provider: "claude" }]]);
+  assert.deepEqual(view.of("login"), [[TOKEN, { profile: "claude" }]]);
   assert.match(view.root.byAttr("data-login", "claude")[0]?.text() ?? "", /halo dari program/);
   assert.deepEqual(view.of("send"), [], "nothing is typed for the owner");
   view.world.alive = false;
@@ -280,14 +296,14 @@ test("logout asks first, and a system login asks for an explicit yes", async (co
   const view = await open(context, fakeWorkspace({ agents: [agent({ state: "ready" }), agy({ state: "ready" })] }));
   await view.press("tab:settings");
   await view.press("logout:claude");
-  assert.match(view.root.text(), /Hanya profil Mind Place yang logout/);
+  assert.match(view.root.text(), /Hanya logout di Mind Place/);
   assert.equal(view.of("logout").length, 0);
   await view.press("logout-no:claude");
   await view.press("logout:agy");
   assert.ok(disabled(view.root.byFid("logout-yes:agy")));
   await view.tick("logout-agree:agy", true);
   await view.press("logout-yes:agy");
-  assert.deepEqual(view.of("logout"), [[TOKEN, { provider: "agy", confirm_system: true }]]);
+  assert.deepEqual(view.of("logout"), [[TOKEN, { profile: "agy", confirm_system: true }]]);
 });
 
 test("leaving while a login is still being opened closes its terminal", async (context) => {
@@ -319,6 +335,122 @@ test("a redraw leaves the terminal scrolled where it was", async (context) => {
   };
   assert.equal(await redrawn(120, "waiting"), 120, "reading earlier output");
   assert.equal(await redrawn(400, "working"), 500, "following the end");
+});
+
+// ------------------------------------------------------------ accounts
+
+const two = (): AgentStatus[] => [
+  agent({ id: "default", label: "Claude A", state: "ready" }),
+  agent({ id: "second", label: "Claude B", state: "ready", found_as: ".claude-b" }),
+  agy({ state: "ready" }),
+];
+
+test("a login that was found is only offered a separate login of its own", async (context) => {
+  const view = await open(context, fakeWorkspace({
+    agents: [agy({ state: "ready" })],
+    candidates: [{ folder: ".claude-b", suggested_label: "Claude B" }],
+  }));
+  const offer = view.root.byAttr("data-candidate", ".claude-b")[0]!;
+  assert.match(offer.text(), /Akun ditemukan di \.claude-b.*Claude B.*Login di terminal tidak berubah/);
+  assert.equal(view.of("createAccount").length, 0, "nothing is made before the owner asks");
+  await view.press("separate:.claude-b");
+  assert.deepEqual(view.of("createAccount"), [[TOKEN, { provider: "claude", label: "Claude B", found_as: ".claude-b" }]]);
+  assert.deepEqual(view.of("login"), [[TOKEN, { profile: "made" }]]);
+  assert.equal(view.root.byAttr("data-login", "made").length, 1);
+  assert.equal(view.root.byAttr("data-candidate", ".claude-b").length, 0);
+});
+
+test("found accounts keep the setup open beside a ready Antigravity, until the owner says later", async (context) => {
+  const view = await open(context, fakeWorkspace({
+    agents: [agy({ state: "ready" })], candidates: [{ folder: ".claude", suggested_label: "Claude A" }],
+  }));
+  assert.equal(view.root.byAttr("data-setup", "true").length, 1);
+  await view.press("setup-later");
+  await view.later();
+  assert.equal(view.of("skipSetup").length, 1);
+  assert.equal(view.root.byAttr("data-setup", "true").length, 0);
+  await view.press("tab:settings");
+  assert.equal(view.root.byAttr("data-candidate", ".claude").length, 1, "it stays in Settings");
+});
+
+test("an account waiting for its first login stays on Home until the owner says later", async (context) => {
+  const view = await open(context, fakeWorkspace({
+    agents: [agent({ id: "new", pending: true, enabled: false, state: "signed_out", found_as: ".claude" }), agy({ state: "ready" })],
+    candidates: [],
+  }));
+  assert.equal(view.root.byAttr("data-setup", "true").length, 1);
+  assert.ok(view.root.byFid("login:new"));
+  await view.press("setup-later");
+  await view.later();
+  assert.equal(view.root.byAttr("data-setup", "true").length, 0);
+});
+
+test("Settings names each account; one can be added, renamed, detached and enabled again", async (context) => {
+  const view = await open(context, fakeWorkspace({
+    agents: [...two(), agent({ id: "old", label: "Lama", enabled: false })],
+  }));
+  await view.press("tab:settings");
+  assert.equal(view.of("detectAccounts").length, 1, "looked for once");
+  assert.match(view.root.byAttr("data-account", "second")[0]!.text(), /Claude B.*Ditawarkan dari folder\.claude-b/);
+  await view.press("rename:second");
+  view.fill("name:second", "Kantor");
+  await view.press("rename-save:second");
+  assert.deepEqual(view.of("renameAccount"), [[TOKEN, "second", "Kantor"]]);
+  await view.press("detach:second");
+  assert.deepEqual(view.of("disableAccount"), [[TOKEN, "second"]]);
+  assert.match(view.root.byAttr("data-account", "old")[0]!.text(), /Dilepas/);
+  await view.press("enable:old");
+  assert.deepEqual(view.of("enableAccount"), [[TOKEN, "old"]]);
+  await view.press("account-add");
+  assert.deepEqual(view.of("createAccount"), [[TOKEN, { provider: "claude" }]]);
+});
+
+test("with two accounts Mind Place does not pick; a project brings the one it used last", async (context) => {
+  const fake = workingWorld({ agents: two() });
+  const view = await open(context, fake);
+  await view.press("tab:sessions");
+  await view.press("session-new");
+  const picked = () => (view.root.byFid("session-account") as FakeNode & { value: string }).value;
+  assert.equal(picked(), "");
+  assert.ok(disabled(view.root.byFid("session-start")));
+  // The mode is filled in before an account is chosen.
+  assert.equal((view.root.byFid("session-mode") as FakeNode & { value: string }).value, "plan");
+  fake.world.projects = [{ ...ready, last_profile: "second" }];
+  fake.world.agents = two().map((item) => (item.id === "second" ? { ...item, state: "signed_out" as const } : item));
+  await view.press("session-cancel");
+  await view.later();
+  await view.press("session-new");
+  // The remembered account stays chosen although it is not ready; nothing moves to another one.
+  await view.press("tab:ledger");
+  await view.press("tab:sessions");
+  await view.press("session-new");
+  assert.equal(picked(), "second");
+  assert.ok(disabled(view.root.byFid("session-start")));
+  await view.choose("session-account", "default");
+  await view.press("session-start");
+  assert.deepEqual(view.of("start"), [[TOKEN, { project: ready.id, provider: "claude", profile: "default", mode: "plan", place: "worktree" }]]);
+});
+
+test("a session and the ledger name their account; one that is detached cannot be resumed", async (context) => {
+  const spent = { id: "second", label: "Claude B" };
+  const entry = {
+    id: "01A", project: ready.id, project_name: ready.name, task: "demo/t", free: true, provider: "claude", profile: spent,
+    source: "claude", mode: "ask" as const, place: "worktree", started_at_ms: NOW - HOUR, duration_ms: 1000, tokens: null,
+    cost_usd: null, running: false,
+  };
+  const view = await open(context, workingWorld({
+    agents: two().map((item) => (item.id === "second" ? { ...item, enabled: false } : item)),
+    sessions: [session({ profile: spent, alive: false, resumable: true, status: "done" })],
+    ledger: { entries: [entry, { ...entry, id: "01B", profile: null }], pace: [] },
+  }));
+  await view.press("tab:sessions");
+  assert.match(view.root.text(), /Claude B · Demo folder/);
+  await view.press("session:01SESSION");
+  assert.ok(disabled(view.root.byFid("session-resume")));
+  assert.match(view.root.byAttr("data-resume-off", "true")[0]!.text(), /Claude B dilepas atau belum login/);
+  await view.press("tab:ledger");
+  assert.match(view.root.byAttr("data-entry", "01A")[0]!.text(), /Claude B/);
+  assert.match(view.root.byAttr("data-entry", "01B")[0]!.text(), /Akun tidak tercatat/);
 });
 
 // ------------------------------------------------------------ projects and initialization
@@ -360,7 +492,7 @@ test("initialization: survey, a plan in the agent's terminal, one rule edited, o
   assert.match(view.root.text(), /repositori baru akan dibuat/);
   assert.match(view.root.text(), /AGENTS\.md/);
   await view.press("init-plan");
-  assert.deepEqual(view.of("startPlan"), [[TOKEN, { id: folder.id, provider: "claude" }]]);
+  assert.deepEqual(view.of("startPlan"), [[TOKEN, { id: folder.id, provider: "claude", profile: "claude" }]]);
   assert.match(view.root.byAttr("data-terminal", "true")[0]?.text() ?? "", /halo dari program/);
   assert.ok(disabled(view.root.byFid("init-apply")), "not while the agent still runs");
   view.world.plan = plan;
@@ -442,20 +574,37 @@ test("an existing repository: the owner's changes are named, and a missing autho
 const workingWorld = (over: Partial<World> = {}) =>
   fakeWorkspace({ projects: [ready, folder], agents: [agent({ state: "ready" }), agy({ state: "ready" })], ...over });
 
+test("a picked account that is detached stays picked, and Start stays off", async (context) => {
+  const fake = workingWorld({ agents: two() });
+  const view = await open(context, fake);
+  await view.press("tab:sessions");
+  await view.press("session-new");
+  await view.choose("session-account", "second");
+  fake.world.agents = two().map((item) => (item.id === "second" ? { ...item, enabled: false } : item));
+  const picked = () => (view.root.byFid("session-account") as FakeNode & { value: string }).value;
+  // The form stays open while the list of accounts is asked again, and is drawn once more after.
+  await view.later();
+  assert.equal(picked(), "second");
+  await view.choose("session-mode", "ask");
+  assert.equal(picked(), "second", "a later redraw does not fill in the one that is left");
+  assert.ok(disabled(view.root.byFid("session-start")));
+  assert.match(view.root.text(), /Claude B \(dilepas\).*sudah dilepas dari Mind Place/);
+});
+
 test("a new session: only ready projects, the default mode, and modes a provider lacks are off with the reason", async (context) => {
   const view = await open(context, workingWorld());
   await view.press("tab:sessions");
   await view.press("session-new");
   assert.deepEqual(view.root.byFid("session-project").byTag("option").map((node) => node.text()), ["Demo folder"]);
   assert.equal((view.root.byFid("session-mode") as FakeNode & { value: string }).value, "plan", "what Settings says");
-  await view.choose("session-provider", "agy");
+  await view.choose("session-account", "agy");
   const auto = view.root.byFid("session-mode").byAttr("value", "auto")[0]!;
   assert.ok(disabled(auto));
   assert.match(auto.text(), /tidak didukung versi Antigravity ini/);
   await view.choose("session-mode", "auto_edit");
   view.fill("session-prompt", "Halo");
   await view.press("session-start");
-  assert.deepEqual(view.of("start"), [[TOKEN, { project: ready.id, provider: "agy", mode: "auto_edit", place: "worktree", prompt: "Halo" }]]);
+  assert.deepEqual(view.of("start"), [[TOKEN, { project: ready.id, provider: "agy", profile: "agy", mode: "auto_edit", place: "worktree", prompt: "Halo" }]]);
   assert.equal(view.doc.activeElement?.text(), "Sesi agent");
 });
 
@@ -472,7 +621,7 @@ test("full access is refused in the project folder and needs a fresh yes in a wo
   assert.ok(disabled(view.root.byFid("session-start")));
   await view.tick("place:worktree", true);
   await view.press("session-start");
-  assert.deepEqual(view.of("start"), [[TOKEN, { project: ready.id, provider: "claude", mode: "full", place: "worktree", confirm_full_access: true }]]);
+  assert.deepEqual(view.of("start"), [[TOKEN, { project: ready.id, provider: "claude", profile: "claude", mode: "full", place: "worktree", confirm_full_access: true }]]);
 });
 
 test("the list shows every session; a full access one keeps its warning, and resuming it asks again", async (context) => {

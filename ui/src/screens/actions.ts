@@ -3,6 +3,9 @@ import { statusLabel } from "../format.ts";
 import { button } from "../kit/primitives.ts";
 import type { OperatorClient, OperatorTask, PaceWarning, PromptVersion, TaskDetail, TaskMode, TaskRunner } from "../types.ts";
 import type { Env } from "./common.ts";
+import type { AgentProvider, AgentStatus } from "../workspace-types.ts";
+import { accountChoices, startingAccount, usableAccounts } from "./agents.ts";
+import { selectInput } from "./panel.ts";
 import { terminalText } from "./terminal-text.ts";
 
 /** Keep the open form, finite scrollback and credential in memory across board refreshes. */
@@ -29,6 +32,10 @@ export function taskActions(
   let prompt: string | null = null;
   let quota: readonly PaceWarning[] = [];
   let versions: readonly PromptVersion[] = [];
+  /** The accounts a dispatch can name; `null` when this client has no workspace (`MPW-WP26`). */
+  let accounts: { readonly agents: readonly AgentStatus[]; readonly last: string | null } | "failed" | null = null;
+  /** The owner's pick for each provider, kept while the form is redrawn. */
+  const picked: Partial<Record<AgentProvider, string>> = {};
   /** The reviewer's unfinished verdict, kept across refreshes like the worker's summary. */
   let verdict: { dispatch: string; reviewer: ReturnType<typeof input>; note: ReturnType<typeof textarea> } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,7 +90,27 @@ export function taskActions(
       }))));
   }
 
+  async function loadAccounts(): Promise<typeof accounts> {
+    const workspace = api.workspace;
+    if (workspace === undefined) return null;
+    try {
+      const [agents, projects] = await Promise.all([workspace.agents(token), workspace.projects(token)]);
+      const project = projects.find((item) => item.id === task.project || item.topics.includes(task.project));
+      return { agents, last: project?.last_profile ?? null };
+    } catch (error) {
+      // A daemon of one project has no accounts to name, and picks its own.
+      return String(error).includes("status 404") ? null : "failed";
+    }
+  }
+
   function dispatchForm(owner: ReturnType<typeof input>): DomNode {
+    const account = selectInput(env, "dispatch-account", (value) => {
+      picked[runner.value as AgentProvider] = value;
+      update();
+    });
+    const accountSlot = h("div", { class: "mpw-stack" });
+    const dispatchSlot = h("div");
+    let profile: string | undefined;
     const source = input("text");
     const model = input("text");
     const runner = select([["copy-prompt", t("action.copy-prompt")], ["claude", "Claude Code"], ["codex", "Codex"], ["agy", "agy"]]);
@@ -144,28 +171,50 @@ export function taskActions(
       })));
     const preferences = [field(t("action.mode"), mode), field(t("action.model"), model), field(t("action.effort"), effort)];
     const modeSlot = h("div");
+    const updateAccount = (): boolean => {
+      const provider = runner.value === "claude" || runner.value === "agy" ? runner.value : null;
+      profile = undefined;
+      if (provider === null || accounts === null) {
+        accountSlot.replaceChildren();
+        return true;
+      }
+      if (accounts === "failed") {
+        accountSlot.replaceChildren(h("p", { class: "mpw-meta" }, t("session.account.failed")));
+        return false;
+      }
+      const mine = accounts.agents.filter((item) => item.provider === provider);
+      const wanted = picked[provider] ?? startingAccount(mine, accounts.last);
+      account.choices(accountChoices(env, mine, wanted), wanted);
+      const chosen = usableAccounts(mine).find((item) => item.id === account.value);
+      const ready = chosen?.state === "ready";
+      accountSlot.replaceChildren(field(t("session.account"), account),
+        ...(chosen !== undefined && !ready ? [h("p", { class: "mpw-meta" }, t("session.account.unready"))] : []));
+      profile = ready ? chosen.id : undefined;
+      return ready;
+    };
     const update = () => {
       modeSlot.replaceChildren(...(["claude", "codex"].includes(runner.value) ? preferences : []));
       showPace(source.value.trim() || runner.value, quota);
+      const ready = updateAccount();
+      dispatchSlot.replaceChildren(button(env.dom, {
+        label: t("action.dispatch"), variant: "primary", disabled: !ready, onClick: start,
+      }));
     };
     runner.addEventListener("change", update);
     source.addEventListener("input", update);
-    update();
-    return h("div", { class: "mpw-stack" },
-      field(t("action.owner"), owner), field(t("action.runner"), runner), modeSlot,
-      field(t("action.source"), source), pace, editor, checks,
-      act(t("action.dispatch"), () => execute(async (active) => {
+    const start = () => execute(async (active) => {
         if (templateText.value !== (versions.find((item) => item.version === template.value)?.text ?? "")) {
           throw new Error(t("action.templateDirty"));
         }
         const selected = runner.value as TaskRunner;
-        const account = source.value.trim();
+        const usedSource = source.value.trim();
         const configurable = selected === "claude" || selected === "codex";
         const result = await api.dispatch(token, {
           task: task.key, owner: owner.value.trim(), runner: selected,
           mode: configurable ? mode.value as TaskMode : "headless",
           checks: checkValues.map((value) => value()),
-          ...(account === "" ? {} : { source: account }),
+          ...(usedSource === "" ? {} : { source: usedSource }),
+          ...(profile === undefined ? {} : { profile }),
           ...(configurable && model.value.trim() ? { model: model.value.trim() } : {}),
           ...(configurable && effort.value ? { effort: effort.value } : {}),
           ...(template.value ? { template_version: template.value } : {}),
@@ -179,8 +228,12 @@ export function taskActions(
         panelHeading?.focus();
         refresh();
         await loadActivity(active);
-        if (active()) showPace(account || selected, result.pace_warnings);
-      }), true),
+        if (active()) showPace(usedSource || selected, result.pace_warnings);
+    });
+    update();
+    return h("div", { class: "mpw-stack" },
+      field(t("action.owner"), owner), field(t("action.runner"), runner), accountSlot, modeSlot,
+      field(t("action.source"), source), pace, editor, checks, dispatchSlot,
     );
   }
 
@@ -368,6 +421,10 @@ export function taskActions(
       }
       if (value.review) reviewPanel.push(...verdictForm(value.review.dispatch));
       reviewPanel.push(h("p", { class: "mpw-meta" }, t("action.reviewNote")));
+    }
+    if (task.status === "ready" && !screen) {
+      accounts = await loadAccounts();
+      if (!active()) return;
     }
     const owner = task.status === "ready" && !screen ? input("text") : null;
     if (owner) content.push(dispatchForm(owner));

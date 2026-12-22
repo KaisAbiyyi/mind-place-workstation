@@ -1308,6 +1308,7 @@ mod tests {
             state: crate::registry::ProjectState::Registered,
             error: None,
             steps: Vec::new(),
+            last_profile: None,
             added_at_ms: 0,
         }
     }

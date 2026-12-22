@@ -91,6 +91,7 @@ pub fn run(items: &[String]) -> Result<String> {
                     rows,
                     permission: None,
                     confirm_full_access: false,
+                    profile: None,
                 },
             )?
         }

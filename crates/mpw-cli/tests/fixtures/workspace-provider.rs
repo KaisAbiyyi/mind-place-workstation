@@ -48,8 +48,13 @@ fn main() {
     let name = std::env::current_exe().unwrap();
     let claude = name.file_stem().unwrap().to_string_lossy().contains("claude");
     let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    // Without the variable, Claude Code uses `.claude` in the user's home.
+    let folder = config.clone().unwrap_or_else(|| {
+        let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        PathBuf::from(std::env::var_os(name).unwrap()).join(".claude")
+    });
     let state = if claude {
-        config.clone().unwrap().join("fixture-login")
+        folder.join("fixture-login")
     } else {
         out().join("agy-login")
     };
@@ -58,11 +63,20 @@ fn main() {
         ["--version"] if claude => return say("2.1.345 (Claude Code)"),
         ["--version"] => return say("1.5.28"),
         ["auth", "status"] if claude => {
+            let mut calls = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(out().join("status-calls.txt"))
+                .unwrap();
+            let given = config
+                .as_ref()
+                .map_or_else(|| "-".into(), |dir| dir.display().to_string());
+            calls.write_all(format!("{given}\n").as_bytes()).unwrap();
             // A marker makes it answer for a login folder that is not the one it was given.
             let dir = if out().join("claude-elsewhere").is_file() {
                 out()
             } else {
-                config.unwrap()
+                folder.clone()
             };
             let dir = dir.display().to_string().replace('\\', "\\\\");
             say(&format!(

@@ -110,6 +110,9 @@ pub struct Entry {
     /// `worktree` or `project`: where the agent worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
+    /// Id of the account the agent ran as, without its name (`MPW-WP26`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 pub struct Store(Connection);

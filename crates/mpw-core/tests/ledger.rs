@@ -182,6 +182,7 @@ fn uses_fractional_days_and_preserves_overrides_and_manual_corrections() {
         review: Default::default(),
         mode: None,
         place: None,
+        profile: None,
     };
     db.ingest(&entry, false).unwrap();
     let pace = db.pace(&config, NOW).unwrap().pop().unwrap();

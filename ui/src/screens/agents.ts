@@ -1,14 +1,50 @@
 import type { DomNode } from "../dom.ts";
 import { banner, card, tag, type Tone } from "../kit/primitives.ts";
 import { terminalView, type TerminalView } from "../terminal/view.ts";
-import type { AgentProvider, AgentStatus, PermissionMode, WorkspaceClient } from "../workspace-types.ts";
+import type { AgentProvider, AgentStatus, Candidate, PermissionMode, WorkspaceClient } from "../workspace-types.ts";
 import type { Env } from "./common.ts";
-import { checkbox, field, panel, selectInput, type Gate, type Panel } from "./panel.ts";
+import { checkbox, field, panel, reasonOf, selectInput, textInput, type Control, type Gate, type Panel } from "./panel.ts";
 
 export const MODES: readonly PermissionMode[] = ["ask", "plan", "auto_edit", "auto", "full"];
 
 export function providerName(env: Env, provider: string): string {
   return provider === "claude" || provider === "agy" ? env.i18n.t(`provider.${provider}`) : provider;
+}
+
+/** The accounts a session can be asked for: signed in once, and not detached. */
+export function usableAccounts(agents: readonly AgentStatus[]): AgentStatus[] {
+  return agents.filter((agent) => agent.enabled);
+}
+
+/**
+ * The account a form starts with: the one the project used last, else the only Claude account,
+ * else the only account that is ready. Otherwise the owner picks; Mind Place does not.
+ */
+export function startingAccount(agents: readonly AgentStatus[], last: string | null | undefined): string {
+  const accounts = usableAccounts(agents);
+  const sole = (list: AgentStatus[]): AgentStatus | undefined => (list.length === 1 ? list[0] : undefined);
+  const claude = sole(accounts.filter((item) => item.provider === "claude"));
+  const found = accounts.find((item) => item.id === last)
+    ?? (claude?.state === "ready" ? claude : sole(accounts.filter((item) => item.state === "ready")));
+  return found?.id ?? "";
+}
+
+/** The choices of an account select. One that is not ready can only be the remembered one. */
+export function accountChoices(env: Env, agents: readonly AgentStatus[], wanted: string): { value: string; label: string; disabled?: boolean }[] {
+  const { t } = env.i18n;
+  // A pick that is no longer attached stays, so no other account takes its place.
+  const lost = wanted !== "" && !usableAccounts(agents).some((item) => item.id === wanted);
+  return [
+    ...(wanted === "" ? [{ value: "", label: t("session.account.choose") }] : []),
+    ...(lost
+      ? [{ value: wanted, label: t("session.account.gone", { account: agents.find((item) => item.id === wanted)?.label ?? wanted }) }]
+      : []),
+    ...usableAccounts(agents).map((item) => ({
+      value: item.id,
+      label: item.state === "ready" ? item.label : t("session.account.off", { account: item.label }),
+      disabled: item.state !== "ready" && item.id !== wanted,
+    })),
+  ];
 }
 
 export function modeName(env: Env, mode: string | null): string {
@@ -26,6 +62,7 @@ function facts(env: Env, agent: AgentStatus): DomNode {
   const { t } = env.i18n;
   const expires = agent.expires_at === null ? Number.NaN : new Date(agent.expires_at).getTime();
   const rows: [string, string | null][] = [
+    [t("agent.found.folder"), agent.found_as],
     [t("agent.version"), agent.version],
     [t("agent.path"), agent.path],
     [t("agent.method"), agent.auth_method === "none" ? null : agent.auth_method],
@@ -57,12 +94,15 @@ export interface AgentsOptions {
 export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options: AgentsOptions): Panel {
   const { h } = env.dom;
   const { t } = env.i18n;
-  let terminal: { provider: AgentProvider; id: string; view: TerminalView; live: boolean } | undefined;
-  let asking: AgentProvider | null = null;
+  let terminal: { account: string; id: string; view: TerminalView; live: boolean } | undefined;
+  let asking: string | null = null;
+  let renaming: { account: string; input: Control } | null = null;
   let confirmSystem = false;
+  /** `undefined` until the terminal logins were looked for. */
+  let found: readonly Candidate[] | "looking" | undefined;
   let gone = false;
 
-  function open(provider: AgentProvider, id: string): void {
+  function open(account: AgentStatus, id: string): void {
     terminal?.view.destroy();
     const view = terminalView(
       env,
@@ -72,7 +112,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
         resize: (cols, rows) => gate.run((token) => api.resize(token, id, cols, rows)),
       },
       {
-        label: t("agent.terminal", { provider: providerName(env, provider) }),
+        label: t("agent.terminal", { provider: account.label }),
         onExit: () => {
           if (terminal?.id === id) {
             terminal.live = false;
@@ -83,16 +123,48 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
         },
       },
     );
-    terminal = { provider, id, view, live: true };
+    terminal = { account: account.id, id, view, live: true };
   }
 
   /** Shows the terminal that was asked for, or closes it when nobody is there to use it. */
-  async function show(token: string, provider: AgentProvider, id: string): Promise<void> {
+  async function show(token: string, account: AgentStatus, id: string): Promise<void> {
     if (gone) {
       await api.close(token, id);
       return;
     }
-    open(provider, id);
+    open(account, id);
+  }
+
+  async function logIn(token: string, account: AgentStatus): Promise<void> {
+    const started = await api.login(token, { profile: account.id });
+    await show(token, account, started.id);
+  }
+
+  /** A separate login of its own, and its terminal. */
+  async function addAccount(token: string, offer?: Candidate): Promise<void> {
+    const account = await api.createAccount(token, {
+      provider: "claude",
+      ...(offer === undefined ? {} : { label: offer.suggested_label, found_as: offer.folder }),
+    });
+    if (offer !== undefined && Array.isArray(found)) {
+      found = found.filter((item) => item.folder !== offer.folder);
+    }
+    await logIn(token, account);
+  }
+
+  function look(ui: Panel): void {
+    found = "looking";
+    void gate.run((token) => api.detectAccounts(token))
+      .then((list) => {
+        found = list;
+      })
+      .catch((error: unknown) => {
+        found = [];
+        ui.say(t("action.failure", { message: reasonOf(error) }));
+      })
+      .then(() => {
+        if (!gone) ui.redraw();
+      });
   }
 
   function closeTerminal(): void {
@@ -114,6 +186,9 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
   }
 
   function explain(agent: AgentStatus): string {
+    if (!agent.enabled && !agent.pending) {
+      return t("agent.detached.hint");
+    }
     if (agent.state === "missing") {
       return t(`agent.install.${agent.provider}`);
     }
@@ -128,7 +203,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
 
   function logoutAsk(agent: AgentStatus, ui: Panel): DomNode {
     const system = agent.isolation !== "isolated";
-    const agree = checkbox(env, `logout-agree:${agent.provider}`, t("agent.logout.agree"), confirmSystem, (on) => {
+    const agree = checkbox(env, `logout-agree:${agent.id}`, t("agent.logout.agree"), confirmSystem, (on) => {
       confirmSystem = on;
       ui.redraw();
     });
@@ -137,26 +212,26 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
       { class: "mpw-stack", attrs: { "data-ask": "logout" } },
       banner(env.dom, {
         tone: "warn",
-        title: t("agent.logout.title", { provider: providerName(env, agent.provider) }),
+        title: t("agent.logout.title", { provider: agent.label }),
         message: t(system ? "agent.logout.system" : "agent.logout.isolated"),
       }),
       system ? agree.node : null,
       h(
         "div",
         { class: "mpw-row-tags" },
-        ui.button(`logout-yes:${agent.provider}`, {
+        ui.button(`logout-yes:${agent.id}`, {
           label: t("agent.logout"),
           variant: "primary",
           disabled: system && !confirmSystem,
           onClick: () =>
             ui.act(async (token) => {
-              const started = await api.logout(token, { provider: agent.provider, ...(system ? { confirm_system: true } : {}) });
+              const started = await api.logout(token, { profile: agent.id, ...(system ? { confirm_system: true } : {}) });
               asking = null;
               confirmSystem = false;
-              await show(token, agent.provider, started.id);
+              await show(token, agent, started.id);
             }),
         }),
-        ui.button(`logout-no:${agent.provider}`, {
+        ui.button(`logout-no:${agent.id}`, {
           label: t("action.cancel"),
           variant: "ghost",
           onClick: () => {
@@ -169,63 +244,178 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
     );
   }
 
-  function providerCard(agent: AgentStatus, ui: Panel): DomNode {
-    const name = providerName(env, agent.provider);
-    const mine = terminal?.provider === agent.provider ? terminal : undefined;
-    const locked = terminal?.live === true;
-    const canLogin = agent.state !== "missing" && agent.state !== "checking" && agent.reason !== "version_has_no_status";
+  function renameForm(input: Control, agent: AgentStatus, ui: Panel): DomNode {
     return h(
-      "section",
-      { class: "ui2-card", attrs: { "data-agent": agent.provider, "aria-label": name } },
-      h(
-        "div",
-        { class: "ui2-card-head" },
-        h("h3", { class: "ui2-h3" }, name),
-        tag(env.dom, t(`agent.state.${agent.state}`), stateTone(agent), { "data-state": agent.state }),
-      ),
-      h("p", { class: "mpw-meta" }, explain(agent)),
-      facts(env, agent),
-      asking === agent.provider ? logoutAsk(agent, ui) : null,
-      mine === undefined
-        ? null
-        : h(
-            "div",
-            { class: "mpw-stack", attrs: { "data-login": agent.provider } },
-            h("p", { class: "mpw-meta" }, t("agent.terminal.note")),
-            mine.view.node,
-            h("div", { class: "mpw-row-tags" }, ui.button("login-close", { label: t("term.close"), onClick: closeTerminal })),
-          ),
+      "div",
+      { class: "mpw-stack", attrs: { "data-ask": "rename" } },
+      field(env, t("agent.name"), input),
       h(
         "div",
         { class: "mpw-row-tags" },
-        ui.button(`login:${agent.provider}`, {
-          label: t(agent.state === "ready" ? "agent.relogin" : "agent.login"),
-          variant: agent.state === "ready" ? "secondary" : "primary",
-          disabled: !canLogin || locked,
+        ui.button(`rename-save:${agent.id}`, {
+          label: t("action.save"),
+          variant: "primary",
           onClick: () =>
             ui.act(async (token) => {
-              const started = await api.login(token, { provider: agent.provider });
-              await show(token, agent.provider, started.id);
+              await api.renameAccount(token, agent.id, input.value);
+              renaming = null;
             }),
         }),
-        agent.state === "ready" && !options.setup
-          ? ui.button(`logout:${agent.provider}`, {
+        ui.button(`rename-no:${agent.id}`, {
+          label: t("action.cancel"),
+          variant: "ghost",
+          onClick: () => {
+            renaming = null;
+            ui.redraw();
+          },
+        }),
+      ),
+    );
+  }
+
+  function loginTerminal(account: AgentStatus, ui: Panel): DomNode | null {
+    const mine = terminal?.account === account.id ? terminal : undefined;
+    return mine === undefined
+      ? null
+      : h(
+          "div",
+          { class: "mpw-stack", attrs: { "data-login": account.id } },
+          h("p", { class: "mpw-meta" }, t("agent.terminal.note")),
+          account.provider === "claude" ? h("p", { class: "mpw-meta" }, t("agent.terminal.account")) : null,
+          mine.view.node,
+          h("div", { class: "mpw-row-tags" }, ui.button("login-close", { label: t("term.close"), onClick: closeTerminal })),
+        );
+  }
+
+  function accountCard(agent: AgentStatus, ui: Panel): DomNode {
+    const locked = terminal?.live === true;
+    const canLogin = agent.state !== "missing" && agent.state !== "checking" && agent.reason !== "version_has_no_status";
+    const settings = !options.setup;
+    const attached = agent.enabled || agent.pending;
+    return h(
+      "section",
+      { class: "ui2-card", attrs: { "data-agent": agent.provider, "data-account": agent.id, "aria-label": agent.label } },
+      h(
+        "div",
+        { class: "ui2-card-head" },
+        h("h3", { class: "ui2-h3" }, agent.label),
+        attached
+          ? tag(env.dom, t(`agent.state.${agent.state}`), stateTone(agent), { "data-state": agent.state })
+          : tag(env.dom, t("agent.detached"), "default", { "data-state": "detached" }),
+      ),
+      agent.label === providerName(env, agent.provider) ? null : h("p", { class: "mpw-meta" }, providerName(env, agent.provider)),
+      h("p", { class: "mpw-meta" }, explain(agent)),
+      agent.provider === "claude" && agent.enabled && agent.state === "ready" && agent.found_as !== null
+        ? h("p", { class: "mpw-meta" }, t("agent.ready.check"))
+        : null,
+      facts(env, agent),
+      asking === agent.id ? logoutAsk(agent, ui) : null,
+      renaming?.account === agent.id ? renameForm(renaming.input, agent, ui) : null,
+      loginTerminal(agent, ui),
+      h(
+        "div",
+        { class: "mpw-row-tags" },
+        !attached
+          ? ui.button(`enable:${agent.id}`, {
+              label: t("agent.enable"),
+              variant: "primary",
+              onClick: () => ui.act(async (token) => void (await api.enableAccount(token, agent.id))),
+            })
+          : ui.button(`login:${agent.id}`, {
+              label: t(agent.state === "ready" ? "agent.relogin" : "agent.login"),
+              variant: agent.state === "ready" ? "secondary" : "primary",
+              disabled: !canLogin || locked,
+              onClick: () => ui.act((token) => logIn(token, agent)),
+            }),
+        agent.enabled && agent.state === "ready" && settings
+          ? ui.button(`logout:${agent.id}`, {
               label: t("agent.logout"),
               disabled: locked || asking !== null,
               onClick: () => {
-                asking = agent.provider;
+                asking = agent.id;
                 ui.redraw();
               },
             })
           : null,
-        ui.button(`check:${agent.provider}`, {
-          label: t("agent.check"),
+        settings
+          ? ui.button(`rename:${agent.id}`, {
+              label: t("agent.rename"),
+              variant: "ghost",
+              disabled: renaming !== null,
+              onClick: () => {
+                renaming = { account: agent.id, input: textInput(env, `name:${agent.id}`, agent.label) };
+                ui.redraw();
+              },
+            })
+          : null,
+        attached
+          ? ui.button(`check:${agent.id}`, {
+              label: t("agent.check"),
+              variant: "ghost",
+              disabled: locked,
+              onClick: () => ui.act(async (token) => void (await api.refreshAgent(token, agent.id))),
+            })
+          : null,
+        attached && settings
+          ? ui.button(`detach:${agent.id}`, {
+              label: t("agent.detach"),
+              variant: "ghost",
+              disabled: locked,
+              onClick: () => ui.act(async (token) => void (await api.disableAccount(token, agent.id))),
+            })
+          : null,
+      ),
+    );
+  }
+
+  /** A terminal login that was found. Mind Place only offers a login of its own beside it. */
+  function offerCard(offer: Candidate, ui: Panel): DomNode {
+    const title = t("agent.found.title", { folder: offer.folder });
+    return h(
+      "section",
+      { class: "ui2-card", attrs: { "data-candidate": offer.folder, "aria-label": title } },
+      h("div", { class: "ui2-card-head" }, h("h3", { class: "ui2-h3" }, title), tag(env.dom, offer.suggested_label, "default")),
+      h("p", { class: "mpw-meta" }, t("agent.found.lead")),
+      h(
+        "div",
+        { class: "mpw-row-tags" },
+        ui.button(`separate:${offer.folder}`, {
+          label: t("agent.separate"),
+          variant: "primary",
+          disabled: terminal?.live === true,
+          onClick: () => ui.act((token) => addAccount(token, offer)),
+        }),
+      ),
+    );
+  }
+
+  /** A Claude account that was not offered by what was found. */
+  function addCard(agents: readonly AgentStatus[], missing: boolean, offers: number, ui: Panel): DomNode {
+    const first = !agents.some((agent) => agent.provider === "claude");
+    const title = t(first ? "agent.add.first" : "agent.add.title");
+    return h(
+      "section",
+      { class: "ui2-card", attrs: { "data-agent": "claude", "data-add": "true", "aria-label": title } },
+      h("div", { class: "ui2-card-head" }, h("h3", { class: "ui2-h3" }, title)),
+      h("p", { class: "mpw-meta" }, t(missing ? "agent.install.claude" : "agent.add.lead")),
+      found === "looking" ? h("p", { class: "mpw-meta", attrs: { role: "status" } }, t("agent.found.looking")) : null,
+      h(
+        "div",
+        { class: "mpw-row-tags" },
+        ui.button("account-add", {
+          label: t("agent.add.button"),
+          variant: first && offers === 0 ? "primary" : "secondary",
+          disabled: missing || terminal?.live === true,
+          onClick: () => ui.act((token) => addAccount(token)),
+        }),
+        ui.button("account-look", {
+          label: t("agent.found.again"),
           variant: "ghost",
-          disabled: locked,
-          onClick: () =>
-            ui.act(async (token) => {
-              await api.refreshAgent(token, agent.provider);
-            }),
+          disabled: found === "looking",
+          onClick: () => {
+            look(ui);
+            ui.redraw();
+          },
         }),
       ),
     );
@@ -233,16 +423,36 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
 
   const self = panel(env, gate, {
     pollMs: options.pollMs,
-    load: (token) => api.agents(token),
-    draw: (agents, ui) => {
-      if (options.setup) {
-        const ready = agents.some((agent) => agent.state === "ready");
-        const unknown = agents.every((agent) => agent.state === "checking");
-        if ((ready || unknown) && terminal === undefined) {
-          return [];
-        }
+    load: async (token) => {
+      const [agents, settings] = await Promise.all([api.agents(token), api.settings(token)]);
+      return { agents, skipped: settings.setup_skipped === true, missing: settings.claude_missing === true };
+    },
+    draw: ({ agents, skipped, missing }, ui) => {
+      const accounts = agents.filter((agent) => !options.setup || agent.enabled || agent.pending);
+      const claude = accounts.filter((agent) => agent.provider === "claude");
+      const active = claude.some((agent) => agent.enabled);
+      const unknown = agents.every((agent) => agent.state === "checking");
+      // Once per screen: on Settings, and on Home while no Claude account is attached.
+      if (found === undefined && (!options.setup || (!active && !unknown))) {
+        look(ui);
       }
-      const cards = h("div", { class: "mpw-cards" }, ...agents.map((agent) => providerCard(agent, ui)));
+      const offers = Array.isArray(found) ? found : [];
+      const anyReady = accounts.some((agent) => agent.enabled && agent.state === "ready");
+      // Antigravity is usually ready already, so found accounts, and one still waiting for its
+      // first login, keep the setup open too.
+      const offering = !active && !skipped && (offers.length > 0 || claude.some((agent) => agent.pending));
+      if (options.setup && terminal === undefined && (unknown || (anyReady && !offering))) {
+        return [];
+      }
+      const cards = h(
+        "div",
+        { class: "mpw-cards" },
+        ...claude.map((agent) => accountCard(agent, ui)),
+        ...offers.map((offer) => offerCard(offer, ui)),
+        !options.setup || (claude.length === 0) ? addCard(agents, missing, offers.length, ui) : null,
+        // One login for the whole system, after the Claude accounts.
+        ...accounts.filter((agent) => agent.provider !== "claude").map((agent) => accountCard(agent, ui)),
+      );
       return options.setup
         ? [
             h(
@@ -251,6 +461,17 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
               h("h2", { class: "ui2-h2", attrs: { id: "mpw-setup" } }, t("agent.setup.title")),
               h("p", { class: "mpw-meta" }, t("agent.setup.lead")),
               cards,
+              anyReady && offering
+                ? h(
+                    "div",
+                    { class: "mpw-row-tags" },
+                    ui.button("setup-later", {
+                      label: t("agent.setup.later"),
+                      variant: "ghost",
+                      onClick: () => ui.act(async (token) => void (await api.skipSetup(token))),
+                    }),
+                  )
+                : null,
             ),
           ]
         : [cards];

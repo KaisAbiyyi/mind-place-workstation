@@ -5,7 +5,7 @@
 //! settings file is parsed.
 
 use crate::agents::AgentProvider;
-use crate::home::{Home, DEFAULT_PROFILE};
+use crate::home::Home;
 use crate::runtime::{read_bounded, save, unavailable};
 use mpw_core::skills::SkillsLock;
 use mpw_core::{MpwError, Result};
@@ -253,7 +253,8 @@ fn servers(path: &Path) -> Result<BTreeMap<String, Value>> {
         .map_err(|_| MpwError::InvalidInput("the MCP file is not valid JSON".into()))
 }
 
-pub(crate) fn view(root: &Path, home: Option<&Home>) -> Result<Value> {
+/// `accounts` are the attached Claude logins of MPW's own, as `(id, name)`.
+pub(crate) fn view(root: &Path, home: Option<(&Home, &[(String, String)])>) -> Result<Value> {
     let mut found = Vec::new();
     let mut problems = Vec::new();
     match servers(&root.join(PROJECT_FILE)) {
@@ -264,24 +265,24 @@ pub(crate) fn view(root: &Path, home: Option<&Home>) -> Result<Value> {
         ),
         Err(err) => problems.push(json!({ "source": PROJECT_FILE, "message": err.to_string() })),
     }
-    if let Some(home) = home {
+    if let Some((home, accounts)) = home {
         let provider = AgentProvider::Claude;
         let source = ".claude.json";
-        match servers(
-            &home
-                .profile(provider.as_str(), DEFAULT_PROFILE)?
-                .join(source),
-        ) {
-            Ok(servers) => found.extend(servers.iter().map(|(name, server)| {
-                describe(
-                    name,
-                    server,
-                    "profile",
-                    &format!("{} · {DEFAULT_PROFILE} · {source}", provider.as_str()),
-                    false,
-                )
-            })),
-            Err(err) => problems.push(json!({ "source": source, "message": err.to_string() })),
+        for (id, label) in accounts {
+            match servers(&home.profile(provider.as_str(), id)?.join(source)) {
+                Ok(servers) => found.extend(servers.iter().map(|(name, server)| {
+                    describe(
+                        name,
+                        server,
+                        "profile",
+                        &format!("{label} · {source}"),
+                        false,
+                    )
+                })),
+                Err(err) => problems.push(
+                    json!({ "source": format!("{label} · {source}"), "message": err.to_string() }),
+                ),
+            }
         }
     }
     let skills = SkillsLock::load(root)?;

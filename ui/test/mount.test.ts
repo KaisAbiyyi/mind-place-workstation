@@ -395,6 +395,54 @@ test("operator controls dispatch a task and submit it for review", async (contex
   assert.doesNotMatch(root.text(), /Ajukan review/);
 });
 
+test("a task dispatch names the account: the project's last one, or the owner's pick", async (context) => {
+  const account = (id: string, label: string) =>
+    ({ id, label, provider: "claude", enabled: true, pending: false, state: "ready" });
+  for (const last of [null, "second"]) {
+    const { client } = fakeClient();
+    let observed: { profile?: string; runner?: string } | undefined;
+    const { root, handle } = await mounted({
+      ...client,
+      task: async () => taskDetail({ status: "ready" }),
+      operator: {
+        workspace: {
+          listed: async () => [],
+          agents: async () => [account("first", "Claude A"), account("second", "Claude B")],
+          projects: async () => [{ id: "01READY", topics: ["demo"], last_profile: last }],
+        },
+        task: async () => ({ session: null, checkpoint: null, pinned_ruleset: null, reworks: 0, ledger: null, pr: null }),
+        pace: async () => [],
+        templates: async () => [],
+        dispatch: async (_: string, request: { profile?: string; runner?: string }) => {
+          observed = request;
+          return { dispatch: "fixture", prompt: null, pace_warnings: [] };
+        },
+      } as unknown as OperatorClient,
+    });
+    context.after(() => handle.destroy());
+    const start = () => root.byTag("button").find((node) => node.text() === "Mulai dispatch")!;
+    row(root, "data-task", "demo/task/running").click();
+    await settle();
+    root.byTag("button").find((node) => node.text() === "Kerjakan")!.click();
+    Object.assign(root.byTag("input")[0]!, { value: "test-operator" });
+    root.byTag("button").find((node) => node.text() === "Hubungkan")!.click();
+    await settle();
+    const runner = root.byTag("select")[0]!;
+    Object.assign(runner, { value: "claude" });
+    runner.dispatch("change");
+    const picker = root.byFid("dispatch-account") as FakeNode & { value: string };
+    assert.equal(picker.value, last ?? "");
+    assert.equal(start().attributes["disabled"] !== undefined, last === null);
+    if (last === null) {
+      Object.assign(picker, { value: "first" });
+      picker.dispatch("change");
+    }
+    start().click();
+    await settle();
+    assert.equal(observed?.profile, last ?? "first");
+  }
+});
+
 test("Ready to Done through the UI alone: dispatch, submit, a rework, an independent approval, and the board follows", async (context) => {
   type Status = "ready" | "claimed" | "in_progress" | "review" | "done";
   let status: Status = "ready";

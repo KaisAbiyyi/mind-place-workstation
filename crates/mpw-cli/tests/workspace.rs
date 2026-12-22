@@ -95,6 +95,9 @@ impl World {
             .env("ANTHROPIC_API_KEY", "fixture-key")
             .env("ANTHROPIC_AUTH_TOKEN", "fixture-auth")
             .env("CLAUDE_CONFIG_DIR", root.join("user"))
+            // The home whose terminal login folders detection looks at; never the real one.
+            .env("USERPROFILE", root.join("user"))
+            .env("HOME", root.join("user"))
             .env_remove("MPW_PROJECT")
             .env_remove("MPW_DISPATCH")
             .stdout(Stdio::null())
@@ -226,18 +229,47 @@ impl World {
         );
     }
 
+    /// The account of this provider, adding a separate login first when there is none yet.
+    fn profile_of(&self, provider: &str) -> String {
+        let account = self
+            .get("agents")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["provider"] == provider)
+            .cloned()
+            .unwrap_or_else(|| self.post("agents/create", json!({ "provider": provider })));
+        account["id"].as_str().unwrap().to_owned()
+    }
+
     fn sign_in(&self, provider: &str) -> String {
-        let id = self.post("agents/login", json!({ "provider": provider }))["id"]
+        let profile = self.profile_of(provider);
+        self.sign_in_to(&profile)
+    }
+
+    fn sign_in_to(&self, profile: &str) -> String {
+        let id = self.post("agents/login", json!({ "profile": profile }))["id"]
             .as_str()
             .unwrap()
             .to_owned();
         self.screen(&id, "CODE-ONLY-ON-SCREEN");
         self.typed(&id, "owner-signs-in");
         self.screen(&id, "SIGNED-IN");
-        wait_for(|| (self.agent(provider)["state"] == "ready").then_some(()));
+        wait_for(|| (self.account(profile)["state"] == "ready").then_some(()));
         id
     }
 
+    fn account(&self, profile: &str) -> Value {
+        self.get("agents")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["id"] == profile)
+            .cloned()
+            .unwrap()
+    }
+
+    /// The first account of this provider.
     fn agent(&self, provider: &str) -> Value {
         self.get("agents")
             .as_array()
@@ -433,10 +465,19 @@ fn folders_of_any_kind_join_the_list_and_leave_it_unchanged() {
 #[test]
 fn a_login_stays_on_screen_and_belongs_to_the_mpw_profile() {
     let world = World::new();
+    // A home without the folder of the earlier setup starts without a Claude account.
+    assert!(world
+        .get("agents")
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|account| account["provider"] != "claude"));
+    let mine = world.profile_of("claude");
     let claude = wait_for(|| {
-        let agent = world.agent("claude");
-        (agent["state"] == "signed_out").then_some(agent)
+        let account = world.account(&mine);
+        (account["state"] == "signed_out").then_some(account)
     });
+    assert_eq!(claude["pending"], true, "{claude}");
     assert_eq!(claude["version"], "2.1.345");
     assert_eq!(claude["isolation"], "isolated");
     assert_eq!(world.agent("agy")["isolation"], "system");
@@ -461,7 +502,9 @@ fn a_login_stays_on_screen_and_belongs_to_the_mpw_profile() {
     }
     assert!(world
         .home()
-        .join("agents/claude/default/fixture-login")
+        .join("agents/claude")
+        .join(&mine)
+        .join("fixture-login")
         .is_file());
     for secret in ["CODE-ONLY-ON-SCREEN", "owner-signs-in", "account@example"] {
         assert_eq!(holds(&world.home(), secret), None, "{secret}");
@@ -469,7 +512,7 @@ fn a_login_stays_on_screen_and_belongs_to_the_mpw_profile() {
 
     // A login whose page is gone does not stand in the way of the next one.
     let login = || {
-        world.post("agents/login", json!({ "provider": "claude" }))["id"]
+        world.post("agents/login", json!({ "profile": mine }))["id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -487,21 +530,19 @@ fn a_login_stays_on_screen_and_belongs_to_the_mpw_profile() {
 
     let marker = world.dir.path().join("out/claude-elsewhere");
     fs::write(&marker, "").unwrap();
-    let found = world.post("agents/refresh", json!({ "provider": "claude" }));
+    let found = world.post("agents/refresh", json!({ "profile": mine }));
     assert_eq!(found["isolation"], "unknown", "{found}");
     fs::remove_file(&marker).unwrap();
-    let found = world.post("agents/refresh", json!({ "provider": "claude" }));
+    let found = world.post("agents/refresh", json!({ "profile": mine }));
     assert_eq!(found["isolation"], "isolated", "{found}");
     assert_eq!(found["state"], "ready", "{found}");
 
     world.sign_in("agy");
-    let warning = world.refused("agents/logout", json!({ "provider": "agy" }));
+    let warning = world.refused("agents/logout", json!({ "profile": "system" }));
     assert!(warning.contains("whole system"), "{warning}");
-    world.refused(
-        "agents/login",
-        json!({ "provider": "claude", "profile": "../x" }),
-    );
-    world.post("agents/logout", json!({ "provider": "claude" }));
+    world.refused("agents/login", json!({ "profile": "../x" }));
+    world.refused("agents/login", json!({ "provider": "claude" }));
+    world.post("agents/logout", json!({ "profile": mine }));
     wait_for(|| (world.agent("claude")["state"] == "signed_out").then_some(()));
     assert_eq!(world.agent("agy")["state"], "ready");
 }
@@ -843,7 +884,13 @@ fn sessions_run_the_official_program_with_the_mode_the_owner_chose() {
         .unwrap();
     assert_eq!(
         fs::canonicalize(config).unwrap(),
-        fs::canonicalize(world.home().join("agents/claude/default")).unwrap()
+        fs::canonicalize(
+            world
+                .home()
+                .join("agents/claude")
+                .join(world.profile_of("claude"))
+        )
+        .unwrap()
     );
 
     let agy = world.post(
@@ -997,8 +1044,14 @@ fn rules_and_mcp_servers_are_changed_without_losing_what_was_there() {
         "{\"mcpServers\":{\"db\":{\"command\":\"run\",\"env\":{\"DB_PASS\":\"hidden-value\"}}}}",
     )
     .unwrap();
+    // Only the servers of accounts that MPW has are listed.
+    world.sign_in("claude");
     fs::write(
-        world.home().join("agents/claude/default/.claude.json"),
+        world
+            .home()
+            .join("agents/claude")
+            .join(world.profile_of("claude"))
+            .join(".claude.json"),
         r#"{"oauthAccount":{"emailAddress":"account@example.test"},"mcpServers":{"mine":{"url":"https://host/x","headers":{"Authorization":"hidden-value"}}}}"#,
     )
     .unwrap();
@@ -1134,4 +1187,382 @@ fn the_project_of_an_older_setup_joins_the_list_once() {
     world.stop();
     world.start(&args);
     assert_eq!(world.get("workspace/projects"), json!([]));
+}
+
+/// Two terminal logins, the way the owner's machine has them.
+fn terminal_logins(world: &World) -> PathBuf {
+    let user = world.dir.path().join("user");
+    for (folder, settings) in [
+        (".claude", false),
+        (".claude-b", true),
+        (".claude-empty", false),
+    ] {
+        fs::create_dir(user.join(folder)).unwrap();
+        fs::write(user.join(folder).join("fixture-login"), "terminal").unwrap();
+        if settings {
+            fs::write(user.join(folder).join(".claude.json"), "{}").unwrap();
+        }
+    }
+    fs::write(user.join(".claude-file"), "not a folder").unwrap();
+    user
+}
+
+/// The folder each status question was asked about; `-` for no `CLAUDE_CONFIG_DIR`.
+fn asked(world: &World) -> Vec<String> {
+    fs::read_to_string(world.dir.path().join("out/status-calls.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn terminal_logins_are_found_and_offered_a_login_of_their_own() {
+    let mut world = World::new();
+    let user = terminal_logins(&world);
+    let before = files(&user);
+    fs::write(world.dir.path().join("out/status-calls.txt"), "").unwrap();
+
+    // A login file nobody else may open does not stand in the way: MPW never opens one.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(user.join(".claude-b/fixture-login"))
+            .unwrap()
+    };
+    let found = world.post("agents/detect", json!({}));
+    assert_eq!(
+        found,
+        json!([
+            { "folder": ".claude", "suggested_label": "Claude A" },
+            { "folder": ".claude-b", "suggested_label": "Claude B" },
+        ])
+    );
+    #[cfg(windows)]
+    drop(held);
+    // Detection changes nothing by itself.
+    assert_eq!(files(&user), before);
+    let calls = asked(&world);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    // The daemon inherited `CLAUDE_CONFIG_DIR`; `.claude` is asked without it.
+    assert!(calls.contains(&"-".to_owned()), "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| Path::new(call) == user.join(".claude-b")),
+        "{calls:?}"
+    );
+
+    fs::write(world.dir.path().join("out/status-calls.txt"), "").unwrap();
+    let first = world.post(
+        "agents/create",
+        json!({ "provider": "claude", "label": "Claude A", "found_as": ".claude" }),
+    );
+    let second = world.post(
+        "agents/create",
+        json!({ "provider": "claude", "found_as": ".claude-b" }),
+    );
+    assert_eq!(first["found_as"], ".claude");
+    // Not attached until it was signed in once.
+    assert_eq!(first["pending"], true, "{first}");
+    assert_eq!(first["enabled"], false, "{first}");
+    assert_eq!(second["label"], "Claude B");
+    let again = world.post(
+        "agents/create",
+        json!({ "provider": "claude", "found_as": ".claude-b" }),
+    );
+    assert_eq!(again["id"], second["id"]);
+    for folder in [".claude-empty", ".claude-none", "..", "C:\\"] {
+        world.refused(
+            "agents/create",
+            json!({ "provider": "claude", "found_as": folder }),
+        );
+    }
+    let first = first["id"].as_str().unwrap().to_owned();
+    let second = second["id"].as_str().unwrap().to_owned();
+    assert_eq!(world.post("agents/detect", json!({})), json!([]));
+
+    // Detaching an account nobody signed in to does not let "use again" attach it.
+    let spare = world.post("agents/create", json!({ "provider": "claude" }));
+    let spare = spare["id"].as_str().unwrap().to_owned();
+    world.post("agents/disable", json!({ "profile": spare }));
+    assert_eq!(world.account(&spare)["pending"], false);
+    world.refused("agents/login", json!({ "profile": spare }));
+    world.post("agents/enable", json!({ "profile": spare }));
+    let again = world.account(&spare);
+    assert_eq!(again["pending"], true, "{again}");
+    assert_eq!(again["enabled"], false, "{again}");
+
+    // Each login, and its logout, stays in MPW's own folders.
+    world.sign_in_to(&first);
+    world.sign_in_to(&second);
+    assert_eq!(world.account(&first)["enabled"], true);
+    for id in [&first, &second] {
+        assert!(world
+            .home()
+            .join("agents/claude")
+            .join(id)
+            .join("fixture-login")
+            .is_file());
+    }
+    world.post("agents/logout", json!({ "profile": first }));
+    wait_for(|| (world.account(&first)["state"] == "signed_out").then_some(()));
+    // One that was ready before comes back attached, signed in or not.
+    world.post("agents/disable", json!({ "profile": first }));
+    world.post("agents/enable", json!({ "profile": first }));
+    assert_eq!(world.account(&first)["enabled"], true);
+    assert_eq!(world.account(&second)["state"], "ready");
+    for (name, content) in files(&user) {
+        if name.ends_with("fixture-login") {
+            assert_eq!(content, b"terminal", "{name}");
+        }
+    }
+    let settings = user.join(".claude-b/.claude.json");
+    assert_eq!(fs::read(settings).unwrap(), b"{}");
+
+    // Names and detaching leave the folders alone.
+    world.post(
+        "agents/rename",
+        json!({ "profile": second, "label": "  Work  " }),
+    );
+    assert_eq!(world.account(&second)["label"], "Work");
+    world.refused("agents/rename", json!({ "profile": second, "label": "" }));
+    world.post("agents/disable", json!({ "profile": second }));
+    assert_eq!(world.account(&second)["enabled"], false);
+    world.refused("agents/login", json!({ "profile": second }));
+    world.stop();
+    world.start(&[]);
+    assert_eq!(world.account(&second)["label"], "Work");
+    assert_eq!(world.account(&second)["enabled"], false);
+    world.post("agents/setup/skip", json!({}));
+    assert_eq!(world.get("workspace/settings")["setup_skipped"], true);
+    world.post("agents/enable", json!({ "profile": second }));
+    wait_for(|| (world.account(&second)["state"] == "ready").then_some(()));
+
+    let everything = format!(
+        "{}{}",
+        world.get("agents"),
+        fs::read_to_string(world.home().join("profiles.json")).unwrap()
+    );
+    for private in ["account@example.test", "Fixture Org"] {
+        assert!(!everything.contains(private), "{everything}");
+        assert_eq!(holds(&world.home(), private), None, "{private}");
+    }
+}
+
+#[test]
+fn every_session_runs_on_the_account_it_was_given_and_resumes_there() {
+    let world = World::new();
+    let user = terminal_logins(&world);
+    world.sign_in("claude");
+    let main = world.profile_of("claude");
+    let second = world.post("agents/create", json!({ "provider": "claude" }));
+    let second = second["id"].as_str().unwrap().to_owned();
+    world.sign_in_to(&second);
+    let (_, project) = world.ready("p");
+
+    let start = |world: &World, profile: Option<&str>| {
+        let mut body =
+            json!({ "project": project, "provider": "claude", "mode": "ask", "place": "worktree" });
+        if let Some(profile) = profile {
+            body["profile"] = json!(profile);
+        }
+        world.try_post("sessions/start", body)
+    };
+    // Two accounts and no earlier choice: MPW does not pick one.
+    let (status, answer) = start(&world, None);
+    assert!(status >= 400, "{answer}");
+    assert!(answer.to_string().contains("profile_required"), "{answer}");
+    let (status, answer) = start(&world, Some("system"));
+    assert!(status >= 400, "{answer}");
+
+    let folder = |id: &str| fs::canonicalize(world.home().join("agents/claude").join(id)).unwrap();
+    let used = |world: &World, session: &str| {
+        let report = world.report(session);
+        let value = report
+            .lines()
+            .find_map(|line| line.strip_prefix("CLAUDE_CONFIG_DIR="))
+            .unwrap()
+            .to_owned();
+        fs::canonicalize(value).unwrap()
+    };
+    let (status, first) = start(&world, Some(&main));
+    assert_eq!(status, 200, "{first}");
+    let first = first["id"].as_str().unwrap().to_owned();
+    world.screen(&first, "SESSION-READY");
+    assert_eq!(used(&world, &first), folder(&main));
+    assert_eq!(world.project(&project)["last_profile"], main.as_str());
+
+    // A login with a session alive is left alone, and the account stays attached.
+    world.refused("agents/disable", json!({ "profile": main }));
+    world.refused("agents/logout", json!({ "profile": main }));
+    world.refused("agents/login", json!({ "profile": main }));
+
+    let (status, other) = start(&world, Some(&second));
+    assert_eq!(status, 200, "{other}");
+    let other = other["id"].as_str().unwrap().to_owned();
+    world.screen(&other, "SESSION-READY");
+    assert_eq!(used(&world, &other), folder(&second));
+    assert_eq!(world.project(&project)["last_profile"], second.as_str());
+    assert_eq!(world.session(&first)["profile"]["id"], main.as_str());
+    assert_eq!(world.session(&other)["profile"]["id"], second.as_str());
+
+    // Without a choice, the one used last.
+    let (status, third) = start(&world, None);
+    assert_eq!(status, 200, "{third}");
+    let third = third["id"].as_str().unwrap().to_owned();
+    world.screen(&third, "SESSION-READY");
+    assert_eq!(used(&world, &third), folder(&second));
+
+    for id in [&first, &other, &third] {
+        world.typed(id, "EXIT");
+        wait_for(|| (world.session(id)["alive"] == false).then_some(()));
+    }
+    let ledger = world.get("ledger");
+    let entry = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == first.as_str())
+        .unwrap();
+    assert_eq!(entry["profile"]["id"], main.as_str(), "{entry}");
+
+    // A session for a task and a planning session run as the account that was named, too.
+    let tasked = world.folder("tasked");
+    fs::create_dir_all(tasked.join(".mindplace/log")).unwrap();
+    fs::write(
+        tasked.join(".mindplace/log/01ARZ3NDEKTSV4RRFFQ69G5F01.jsonl"),
+        include_str!("fixtures/sample-task.jsonl"),
+    )
+    .unwrap();
+    let tasked = world.add(&tasked);
+    world.post("workspace/projects/init/apply", json!({ "id": tasked }));
+    let task = world.post(
+        "sessions/start",
+        json!({ "project": tasked, "provider": "claude", "profile": second, "mode": "ask",
+                "place": "worktree", "task": "demo/task/greeting", "checks": [{ "path": "greeting.txt" }] }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    world.screen(&task, "SESSION-READY");
+    assert_eq!(used(&world, &task), folder(&second));
+    assert_eq!(world.session(&task)["profile"]["id"], second.as_str());
+    world.typed(&task, "EXIT");
+    wait_for(|| (world.session(&task)["alive"] == false).then_some(()));
+    assert_eq!(world.session(&task)["resumable"], true);
+    fs::remove_file(world.dir.path().join("out").join(format!("{task}.txt"))).unwrap();
+    let resumed = world.post("sessions/resume", json!({ "id": task }));
+    let resumed = resumed["id"].as_str().unwrap().to_owned();
+    assert_eq!(used(&world, &resumed), folder(&second));
+    world.post("close", json!({ "dispatch": resumed }));
+    wait_for(|| (world.session(&resumed)["alive"] == false).then_some(()));
+
+    let planned = world.folder("planned");
+    fs::write(planned.join("a.txt"), "a\n").unwrap();
+    let planned = world.add(&planned);
+    fs::write(world.dir.path().join("out/plan.json"), "{}").unwrap();
+    let plan = world.post(
+        "workspace/projects/init/plan",
+        json!({ "id": planned, "provider": "claude", "profile": second }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    world.screen(&plan, "PLAN-WRITTEN");
+    assert_eq!(used(&world, &plan), folder(&second));
+    world.post("close", json!({ "dispatch": plan }));
+    wait_for(|| (world.session(&plan)["alive"] == false).then_some(()));
+
+    // Connections lists each account's own servers under its name.
+    for (id, server) in [(&main, "first-one"), (&second, "second-one")] {
+        fs::write(
+            folder(id).join(".claude.json"),
+            json!({ "mcpServers": { server: { "command": "run" } } }).to_string(),
+        )
+        .unwrap();
+    }
+    let (_, view) = world.public(&format!("/v1/projects/{project}/connections"));
+    let view = view.to_string();
+    for wanted in ["first-one", "second-one", "Claude A", "Claude B"] {
+        assert!(view.contains(wanted), "{wanted}: {view}");
+    }
+
+    // The last choice is another account; the session goes back to its own.
+    fs::remove_file(world.dir.path().join("out").join(format!("{first}.txt"))).unwrap();
+    world.post("sessions/resume", json!({ "id": first }));
+    assert_eq!(used(&world, &first), folder(&main));
+    world.post("close", json!({ "dispatch": first }));
+    wait_for(|| (world.session(&first)["alive"] == false).then_some(()));
+    world.post("agents/disable", json!({ "profile": main }));
+    world.refused("sessions/resume", json!({ "id": first }));
+    let (status, answer) = start(&world, Some(&main));
+    assert!(status >= 400, "{answer}");
+
+    for (name, content) in files(&user) {
+        if name.ends_with("fixture-login") {
+            assert_eq!(content, b"terminal", "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_one_login_of_the_earlier_setup_is_taken_over_as_it_is() {
+    // (signed in, damaged file, status that cannot be relied on)
+    for (signed_in, damaged, unclear) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let mut world = World::new();
+        world.stop();
+        let old = world.home().join("agents/claude/default");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.json"), "{}").unwrap();
+        if signed_in {
+            fs::write(old.join("fixture-login"), "signed in").unwrap();
+        }
+        let file = world.home().join("profiles.json");
+        if damaged {
+            fs::write(&file, "{ not json").unwrap();
+        } else {
+            let _ = fs::remove_file(&file);
+        }
+        let elsewhere = world.dir.path().join("out/claude-elsewhere");
+        if unclear {
+            fs::write(&elsewhere, "").unwrap();
+        }
+        world.start(&[]);
+        if damaged {
+            let answer = world.refused("agents/detect", json!({}));
+            assert!(answer.contains("profiles.json"), "{answer}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
+            continue;
+        }
+        let account = wait_for(|| {
+            let account = world.agent("claude");
+            (account["state"] != "checking").then_some(account)
+        });
+        assert_eq!(account["id"], "default");
+        assert_eq!(account["label"], "Claude (Mind Place)");
+        assert_eq!(account["enabled"], signed_in, "{account}");
+        assert_eq!(account["pending"], !signed_in, "{account}");
+        if signed_in {
+            let wanted = if unclear { "unknown" } else { "ready" };
+            assert_eq!(account["state"], wanted, "{account}");
+        }
+        assert!(old.join("settings.json").is_file());
+        assert_eq!(old.join("fixture-login").is_file(), signed_in);
+        if !signed_in {
+            // The first separate login takes the folder that nobody was signed in to.
+            let claimed = world.post("agents/create", json!({ "provider": "claude" }));
+            assert_eq!(claimed["id"], "default", "{claimed}");
+            let next = world.post("agents/create", json!({ "provider": "claude" }));
+            assert_ne!(next["id"], "default", "{next}");
+        }
+    }
 }
