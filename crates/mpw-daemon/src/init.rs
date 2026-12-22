@@ -24,7 +24,8 @@ use std::process::{Command, Output, Stdio};
 pub(crate) const COMMIT_MESSAGE: &str = "Initialize with Mind Place Workstation";
 const PLAN_FILE: &str = "plan.json";
 const MAX_PLAN: u64 = 2 * 1024 * 1024;
-const MAX_ENTRIES: usize = 50_000;
+/// How many entries the survey looks at; small in tests so the cut is cheap to reach.
+const MAX_ENTRIES: usize = if cfg!(test) { 40 } else { 50_000 };
 const MAX_LISTED: usize = 2_000;
 const MAX_RULE_FILES: usize = 200;
 const MAX_RULE_FILE: u64 = 1024 * 1024;
@@ -283,6 +284,15 @@ fn looks_secret(name: &str) -> Option<&'static str> {
     }
 }
 
+fn ignore_secret(name: &str, ignore: &mut BTreeSet<String>) {
+    if let Some(pattern) = looks_secret(name) {
+        ignore.insert(pattern.into());
+        if pattern == ".env*" {
+            ignore.insert("!.env.example".into());
+        }
+    }
+}
+
 /// Escapes a path so `.gitignore` takes it literally, from the root.
 fn literal_pattern(path: &str) -> String {
     let mut pattern = String::from("/");
@@ -336,12 +346,7 @@ fn walk(root: &Path) -> Walk {
             }
             found.files += 1;
             found.bytes += metadata.len();
-            if let Some(pattern) = looks_secret(&name) {
-                found.ignore.insert(pattern.into());
-                if pattern == ".env*" {
-                    found.ignore.insert("!.env.example".into());
-                }
-            }
+            ignore_secret(&name, &mut found.ignore);
             match name.as_str() {
                 ".DS_Store" | "Thumbs.db" => {
                     found.ignore.insert(name.clone());
@@ -498,6 +503,29 @@ fn listed(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `current` with every suggested line it lacks, then MPW's own.
+fn with_suggested(current: &str, suggested: &BTreeSet<String>) -> String {
+    let present: BTreeSet<&str> = current.lines().map(str::trim).collect();
+    let mut text = current.to_owned();
+    let new: Vec<_> = suggested
+        .iter()
+        // A negation only works after the pattern it takes back.
+        .filter(|line| !line.starts_with('!'))
+        .chain(suggested.iter().filter(|line| line.starts_with('!')))
+        .filter(|line| !present.contains(line.as_str()))
+        .collect();
+    if !new.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        for line in new {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    with_mpw_lines(&text)
+}
+
 /// Looks at the folder without changing it. `ignore` is a `.gitignore` the owner edited.
 pub(crate) fn survey(home: &Home, entry: &Entry, ignore: Option<&str>) -> Result<Value> {
     let root = folder(home, entry)?;
@@ -505,36 +533,26 @@ pub(crate) fn survey(home: &Home, entry: &Entry, ignore: Option<&str>) -> Result
     let (state, changes) = git_state(&git)?;
     let store = root.join(".mindplace/log").is_dir();
     let fresh = state == GitState::None || resumes(&git, entry, state)?;
-    let found = walk(&root);
+    let mut found = walk(&root);
     let current = read_ignore(&root)?;
-    let proposed = match ignore {
+    let mut proposed = match ignore {
         Some(text) if fresh => with_mpw_lines(text),
-        _ if fresh => {
-            let present: BTreeSet<&str> = current.lines().map(str::trim).collect();
-            let mut text = current.clone();
-            let new: Vec<_> = found
-                .ignore
-                .iter()
-                // A negation only works after the pattern it takes back.
-                .filter(|line| !line.starts_with('!'))
-                .chain(found.ignore.iter().filter(|line| line.starts_with('!')))
-                .filter(|line| !present.contains(line.as_str()))
-                .collect();
-            if !new.is_empty() {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                for line in new {
-                    text.push_str(line);
-                    text.push('\n');
-                }
-            }
-            with_mpw_lines(&text)
-        }
+        _ if fresh => with_suggested(&current, &found.ignore),
         _ => with_mpw_lines(&current),
     };
     let mut files = if fresh {
         let mut files = first_commit_files(&root, home, &entry.id, &proposed)?;
+        if found.truncated && ignore.is_none() {
+            // The list of git is complete where the scan was not.
+            let known = found.ignore.len();
+            for file in &files {
+                ignore_secret(file.rsplit('/').next().unwrap_or(file), &mut found.ignore);
+            }
+            if found.ignore.len() != known {
+                proposed = with_suggested(&current, &found.ignore);
+                files = first_commit_files(&root, home, &entry.id, &proposed)?;
+            }
+        }
         if !files.iter().any(|file| file == ".gitignore") {
             files.push(".gitignore".into());
         }
@@ -672,7 +690,9 @@ pub(crate) fn plan(home: &Home, entry: &Entry) -> Result<Value> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let Ok(file) = serde_json::from_slice::<PlanFile>(bytes) else {
         // It may still be on its way to disk; the owner sees this if it stays so.
-        return Ok(json!({ "valid": false, "rules": [], "problems": [], "exclude": [] }));
+        return Ok(json!({
+            "valid": false, "rules": [], "problems": [], "exclude": [], "exclude_unmatched": [],
+        }));
     };
     let mut drafts = Vec::new();
     let mut problems = Vec::new();
@@ -695,13 +715,71 @@ pub(crate) fn plan(home: &Home, entry: &Entry) -> Result<Value> {
             })),
         }
     }
+    let (exclude, unmatched) = excluded(&root, &file.exclude);
     Ok(json!({
         "valid": true,
         "gitignore": file.gitignore,
-        "exclude": file.exclude,
+        "exclude": exclude,
+        "exclude_unmatched": unmatched,
         "rules": drafts,
         "problems": problems,
     }))
+}
+
+/// An entry of an exclude list as a path below the root with `/` between its parts, or `None`
+/// when it cannot name anything inside the folder.
+fn exclude_path(entry: &str) -> Option<String> {
+    let text = entry.trim().replace('\\', "/");
+    let parts: Vec<&str> = text
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    (!parts.is_empty()
+        && text.len() <= 400
+        && !text.contains(char::is_control)
+        && !parts.iter().any(|part| *part == ".." || part.contains(':')))
+    .then(|| parts.join("/"))
+}
+
+/// `path` spelled as the folder spells it, or `None` when nothing is there. A file system that
+/// ignores case would otherwise let `B.txt` pass for `b.txt`, which git keeps apart.
+fn on_disk(root: &Path, path: &str) -> Option<String> {
+    let mut dir = root.to_path_buf();
+    let mut spelled = Vec::new();
+    for part in path.split('/') {
+        fs::symlink_metadata(dir.join(part)).ok()?;
+        let names: Vec<String> = fs::read_dir(&dir)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let name = names.iter().find(|name| *name == part).or_else(|| {
+            let wanted = part.to_lowercase();
+            names.iter().find(|name| name.to_lowercase() == wanted)
+        })?;
+        dir.push(name);
+        spelled.push(name.clone());
+    }
+    Some(spelled.join("/"))
+}
+
+/// The entries that leave something out, and those that match nothing. A folder ends in `/`.
+fn excluded(root: &Path, entries: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut unmatched = Vec::new();
+    for entry in entries {
+        let Some(mut path) = exclude_path(entry).and_then(|path| on_disk(root, &path)) else {
+            unmatched.push(entry.chars().take(400).collect());
+            continue;
+        };
+        if root.join(&path).is_dir() {
+            path.push('/');
+        }
+        if !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    (found, unmatched)
 }
 
 /// Checks a claimed source and adds the hash MPW computed itself.
@@ -979,13 +1057,22 @@ fn topic_record(topic: &str, name: &str) -> Result<CnfRecord> {
 
 /// The first commit of a repository MPW just created: the reviewed files and the store.
 fn commit_folder(git: &Git<'_>, exclude: &[String]) -> Result<()> {
-    let exclude: BTreeSet<&str> = exclude.iter().map(String::as_str).collect();
+    let (exclude, _) = excluded(git.root, exclude);
+    let left_out = |path: &str| {
+        exclude.iter().any(|entry| match entry.strip_suffix('/') {
+            Some(_) => path.starts_with(entry.as_str()),
+            None => path == entry,
+        })
+    };
+    // A commit that failed earlier left its files staged, and `git commit` takes the whole
+    // index, so it is emptied first. The repository has no commit and no file is touched.
+    git.run(&["read-tree", "--empty"])?;
     let listing = git.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
     let mut input = Vec::new();
     for path in listing.split('\0').filter(|path| {
         !path.is_empty()
             && !path.ends_with('/')
-            && (!exclude.contains(path) || path.starts_with(".mindplace/") || *path == ".gitignore")
+            && (!left_out(path) || path.starts_with(".mindplace/") || *path == ".gitignore")
     }) {
         input.extend_from_slice(path.as_bytes());
         input.push(0);
@@ -1007,6 +1094,31 @@ fn commit_folder(git: &Git<'_>, exclude: &[String]) -> Result<()> {
         COMMIT_MESSAGE,
     ])?;
     Ok(())
+}
+
+/// The op logs and views of the store, as paths below the root.
+fn store_files(root: &Path) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for (folder, extension) in [("log", "jsonl"), ("views", "md")] {
+        let entries = match fs::read_dir(root.join(".mindplace").join(folder)) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(unavailable(err)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unavailable)?;
+            let name = entry.file_name().into_string().ok();
+            if let Some(name) = name.filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext == extension)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            }) {
+                found.push(format!(".mindplace/{folder}/{name}"));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// A commit of MPW's files only, on a repository with the owner's work in it. It is built in an
@@ -1064,7 +1176,17 @@ fn commit_own_files(
         )?,
         ignore(blob(":.gitignore")?)?,
     ));
-    for path in written {
+    // Also the files of an earlier attempt that did not reach its commit.
+    let mut pending: BTreeSet<String> = written.iter().cloned().collect();
+    for path in store_files(git.root)? {
+        if git
+            .ask(&["cat-file", "-e", &format!("HEAD:{path}")])?
+            .is_none()
+        {
+            pending.insert(path);
+        }
+    }
+    for path in &pending {
         let sha = store(&fs::read(git.root.join(path)).map_err(unavailable)?)?;
         changes.push((path.clone(), Some(sha.clone()), Some(sha)));
     }
@@ -1166,6 +1288,74 @@ mod tests {
         assert_eq!(free_topic("My App", &taken), "my-app-3");
         assert_eq!(free_topic("日本", &taken), "project");
         assert_eq!(free_topic("--", &BTreeSet::new()), "project");
+    }
+
+    fn entry_for(home: &Home, path: &Path) -> Entry {
+        Entry {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            name: "big".into(),
+            path: validate_folder(path, home, &[]).unwrap(),
+            state: crate::registry::ProjectState::Registered,
+            error: None,
+            steps: Vec::new(),
+            added_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn secrets_past_the_end_of_the_scan_are_still_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(&dir.path().join("home")).unwrap();
+        let folder = dir.path().join("big");
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        for number in 0..MAX_ENTRIES {
+            fs::write(folder.join(format!("f{number:03}.txt")), "x").unwrap();
+        }
+        // A folder is walked after the files beside it, which already fill the scan.
+        fs::write(folder.join("deep/.env"), "TOKEN=private\n").unwrap();
+        fs::write(folder.join("deep/server.pem"), "private\n").unwrap();
+        assert!(walk(&folder).ignore.is_empty());
+        let found = survey(&home, &entry_for(&home, &folder), None).unwrap();
+        assert_eq!(found["truncated"], true);
+        let files = found["commit_files"].to_string();
+        assert!(
+            !files.contains(".env") && !files.contains(".pem"),
+            "{files}"
+        );
+        let ignore = found["gitignore"].as_str().unwrap();
+        assert!(
+            ignore.contains(".env*\n") && ignore.contains("*.pem\n"),
+            "{ignore}"
+        );
+    }
+
+    #[test]
+    fn exclude_entries_are_read_as_paths_of_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("private")).unwrap();
+        fs::create_dir_all(dir.path().join("Docs")).unwrap();
+        fs::write(dir.path().join("Docs/note.txt"), "x").unwrap();
+        fs::write(dir.path().join("b.txt"), "x").unwrap();
+        let entries: Vec<String> = [
+            "private/",
+            "./b.txt",
+            "Docs\\note.txt",
+            "/private",
+            "*.log",
+            "gone.txt",
+            "../b.txt",
+            "C:/b.txt",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (found, unmatched) = excluded(dir.path(), &entries);
+        assert_eq!(found, ["private/", "b.txt", "Docs/note.txt"]);
+        assert_eq!(unmatched, ["*.log", "gone.txt", "../b.txt", "C:/b.txt", ""]);
+        // Where case does not matter the folder's own spelling is used.
+        if dir.path().join("B.TXT").exists() {
+            assert_eq!(on_disk(dir.path(), "B.TXT").as_deref(), Some("b.txt"));
+        }
     }
 
     #[test]

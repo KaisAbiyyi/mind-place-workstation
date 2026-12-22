@@ -519,7 +519,7 @@ fn a_plain_folder_becomes_a_project_in_one_reviewed_commit() {
         world.dir.path().join("out/plan.json"),
         json!({
             "gitignore": survey["gitignore"],
-            "exclude": ["draft.txt"],
+            "exclude": ["./draft.txt", "ghost.txt"],
             "rules": [
                 { "title": "Run the tests", "body": "Always run the tests.",
                   "source": { "path": "AGENTS.md", "start_line": 3, "end_line": 3 } },
@@ -544,6 +544,8 @@ fn a_plain_folder_becomes_a_project_in_one_reviewed_commit() {
     let plan = world.get(&format!("workspace/projects/init/plan/{id}"));
     assert_eq!(plan["rules"].as_array().unwrap().len(), 2, "{plan}");
     assert_eq!(plan["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["exclude"], json!(["draft.txt"]), "{plan}");
+    assert_eq!(plan["exclude_unmatched"], json!(["ghost.txt"]), "{plan}");
     assert_eq!(files(&path), before, "a plan must not change the folder");
 
     let mut rule = plan["rules"][0].clone();
@@ -595,6 +597,98 @@ fn a_plain_folder_becomes_a_project_in_one_reviewed_commit() {
     let source = chain[0]["source"].as_str().unwrap();
     assert!(source.starts_with("AGENTS.md#L3-L3 sha256:"), "{source}");
     world.refused("workspace/projects/init/apply", json!({ "id": id }));
+}
+
+#[test]
+fn what_the_owner_leaves_out_stays_out_however_it_is_written() {
+    let world = World::new();
+    let path = world.folder("left-out");
+    fs::create_dir_all(path.join("private/deep")).unwrap();
+    fs::create_dir_all(path.join("sub")).unwrap();
+    for name in [
+        "private/a.txt",
+        "private/deep/b.txt",
+        "sub/c.txt",
+        "b.txt",
+        "keep.txt",
+    ] {
+        fs::write(path.join(name), "x\n").unwrap();
+    }
+    let id = world.add(&path);
+    world.post(
+        "workspace/projects/init/apply",
+        json!({ "id": id, "exclude": ["private/", "./b.txt", "sub\\c.txt"] }),
+    );
+    let tree = git(&path, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    let own: Vec<&str> = tree
+        .lines()
+        .filter(|name| !name.starts_with(".mindplace/"))
+        .collect();
+    assert_eq!(own, [".gitignore", "keep.txt"]);
+}
+
+/// Git cannot move a branch whose lock file is there, so the commit fails.
+fn branch_lock(repository: &Path) -> PathBuf {
+    repository.join("refs/heads/main.lock")
+}
+
+#[test]
+fn a_file_left_out_after_a_failed_first_commit_is_not_committed() {
+    let world = World::new();
+    let template = world.dir.path().join("user/template");
+    fs::create_dir_all(template.join("refs/heads")).unwrap();
+    fs::write(branch_lock(&template), "").unwrap();
+    let config = world.dir.path().join("user/gitconfig");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[init]\n\ttemplateDir = {}\n\tdefaultBranch = main\n",
+        template.display().to_string().replace('\\', "/")
+    ));
+    fs::write(&config, text).unwrap();
+
+    let path = world.folder("retry");
+    fs::write(path.join("a.txt"), "a\n").unwrap();
+    fs::write(path.join("secret.txt"), "private\n").unwrap();
+    let id = world.add(&path);
+    world.refused("workspace/projects/init/apply", json!({ "id": id }));
+    assert!(git(&path, &["diff", "--cached", "--name-only"]).contains("secret.txt"));
+
+    fs::remove_file(branch_lock(&path.join(".git"))).unwrap();
+    world.post(
+        "workspace/projects/init/apply",
+        json!({ "id": id, "exclude": ["secret.txt"] }),
+    );
+    let tree = git(&path, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        tree.contains("a.txt") && !tree.contains("secret.txt"),
+        "{tree}"
+    );
+    assert_eq!(
+        git(&path, &["status", "--porcelain"]).trim(),
+        "?? secret.txt"
+    );
+}
+
+#[test]
+fn a_retry_commits_the_log_of_the_attempt_that_failed() {
+    let world = World::new();
+    let path = world.folder("again");
+    fs::write(path.join("a.txt"), "a\n").unwrap();
+    git(&path, &["init", "-q", "--initial-branch=main"]);
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "first"]);
+    let id = world.add(&path);
+    fs::write(branch_lock(&path.join(".git")), "").unwrap();
+    world.refused("workspace/projects/init/apply", json!({ "id": id }));
+    fs::remove_file(branch_lock(&path.join(".git"))).unwrap();
+    world.post("workspace/projects/init/apply", json!({ "id": id }));
+    assert_eq!(world.project(&id)["state"], "ready");
+    let tree = git(&path, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        tree.contains(".mindplace/log/") && tree.contains(".mindplace/views/"),
+        "{tree}"
+    );
+    assert_eq!(git(&path, &["status", "--porcelain"]).trim(), "");
 }
 
 #[test]
