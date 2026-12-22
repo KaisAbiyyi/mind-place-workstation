@@ -1,4 +1,4 @@
-import { makeDom, replaceKeepingScroll, type Child, type DomEvent, type DomNode, type MountTarget } from "./dom.ts";
+import { keepScroll, makeDom, type Child, type DomEvent, type DomNode, type MountTarget } from "./dom.ts";
 import { codeOf } from "./format.ts";
 import { createTranslator, type Translator } from "./i18n.ts";
 import { banner, button, emptyState, listCard } from "./kit/primitives.ts";
@@ -842,6 +842,7 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
     const keepFid = activeFid();
     const active = doc.activeElement;
     const section = sectionOf(view);
+    const restoreScroll = keepScroll(root);
     const chrome = [
       embedded
         ? null
@@ -861,7 +862,8 @@ export function mount(el: MountTarget, client: DaemonClient, options: MountOptio
       h("div", { class: "mpw-content", attrs: { id: "mpw-main", "aria-live": "off" } }, ...body()),
       statusLine,
     ];
-    replaceKeepingScroll(root, ...chrome.filter((part): part is DomNode => part !== null));
+    root.replaceChildren(...chrome.filter((part): part is DomNode => part !== null));
+    restoreScroll();
     renderStatus();
     if (pending.kind !== "keep") {
       settleFocus(isReady() && !ownsData(view));

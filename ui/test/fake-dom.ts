@@ -10,6 +10,7 @@ export class FakeNode implements DomNode {
   scrollTop?: number;
   scrollHeight?: number;
   clientHeight?: number;
+  private parent: FakeNode | null = null;
   private readonly listeners: Record<string, Listener[]> = {};
   private readonly doc: FakeDocument;
 
@@ -31,6 +32,7 @@ export class FakeNode implements DomNode {
   }
 
   set textContent(value: string | null) {
+    for (const child of [...this.children]) if (child instanceof FakeNode) child.remove_();
     this.children = value === null ? [] : [value];
   }
 
@@ -44,20 +46,28 @@ export class FakeNode implements DomNode {
 
   append(...nodes: unknown[]): void {
     for (const node of nodes) {
+      // As in a browser, a node lives in one place: appending it takes it from the old one.
+      if (node instanceof FakeNode) {
+        node.remove_();
+        node.parent = this;
+      }
       this.children.push(node as FakeNode | string);
     }
+  }
+
+  /** Takes the node out of its parent. What leaves the page loses how far it was scrolled. */
+  private remove_(): void {
+    if (this.parent === null) return;
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+    for (const part of this.all()) if (part.scrollTop !== undefined) part.scrollTop = 0;
   }
 
   replaceChildren(...nodes: unknown[]): void {
     const active = this.doc.activeElement;
     if (active && active !== this && this.contains(active)) this.doc.activeElement = null;
+    for (const child of [...this.children]) if (child instanceof FakeNode) child.remove_();
     this.children = [];
-    // As in a browser, what is put back starts at its top again.
-    for (const node of nodes) {
-      if (node instanceof FakeNode) {
-        for (const part of node.all()) if (part.scrollTop !== undefined) part.scrollTop = 0;
-      }
-    }
     this.append(...nodes);
   }
 

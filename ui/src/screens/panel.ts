@@ -1,4 +1,4 @@
-import { replaceKeepingScroll, type Child, type DomNode } from "../dom.ts";
+import { keepScroll, type Child, type DomNode } from "../dom.ts";
 import { banner, button, type ButtonOptions } from "../kit/primitives.ts";
 import { fid, type Env } from "./common.ts";
 
@@ -209,6 +209,7 @@ export function panel<T>(env: Env, gate: Gate, options: PanelOptions<T>): Panel 
     }
     const active = env.active();
     const id = active !== null && node.contains?.(active) === true ? active.getAttribute("data-fid") : null;
+    const restoreScroll = keepScroll(body);
     const parts: Child[] = [];
     if (!gate.open()) {
       parts.push(failure === null ? null : h("p", { class: "mpw-error", attrs: { role: "alert" } }, failure), gate.form(env));
@@ -228,7 +229,8 @@ export function panel<T>(env: Env, gate: Gate, options: PanelOptions<T>): Panel 
         parts.push(h("p", { class: "mpw-loading", attrs: { role: "status" } }, t("state.loading")));
       }
     }
-    replaceKeepingScroll(body, ...parts.filter((part) => part !== null && part !== undefined && part !== false));
+    body.replaceChildren(...parts.filter((part) => part !== null && part !== undefined && part !== false));
+    restoreScroll();
     if (id !== null && active !== null) {
       if (node.contains?.(active) === true) {
         active.focus();

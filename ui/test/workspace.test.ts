@@ -254,6 +254,26 @@ test("Home redrawing for new data leaves the login terminal scrolled where it wa
   assert.ok(drawn > before + 1, "the home data was read again");
   assert.equal(view.root.byClass("mpw-term__scroll")[0], scroller);
   assert.equal(scroller.scrollTop, 400);
+  // The card redraws itself too, when what a program says about itself changes.
+  view.world.agents = [agent({ version: "2.1.346" }), agy()];
+  await view.later();
+  assert.match(view.root.text(), /2\.1\.346/);
+  assert.equal(scroller.scrollTop, 400);
+});
+
+test("the planning terminal stays scrolled when the plan arrives", async (context) => {
+  const fake = fakeWorkspace({ projects: [folder], agents: [agent({ state: "ready" })] });
+  const view = await open(context, fake);
+  await view.press("tab:projects");
+  await view.press(`init:${folder.id}`);
+  await view.press("init-plan");
+  const scroller = view.root.byClass("mpw-term__scroll")[0]!;
+  Object.assign(scroller, { scrollTop: 120, scrollHeight: 900, clientHeight: 100 });
+  fake.world.plan = plan;
+  await view.later();
+  assert.ok(view.root.byAttr("data-plan-ignore", "true").length + view.root.byAttr("data-commit", "true").length > 0);
+  assert.equal(view.root.byClass("mpw-term__scroll")[0], scroller);
+  assert.equal(scroller.scrollTop, 120);
 });
 
 test("logout asks first, and a system login asks for an explicit yes", async (context) => {
