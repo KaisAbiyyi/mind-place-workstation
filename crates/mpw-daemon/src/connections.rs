@@ -64,18 +64,86 @@ fn secret_name(text: &str) -> bool {
     .any(|word| text.contains(word))
 }
 
-/// The URL without its user part, query and fragment.
-fn mask_url(url: &str) -> String {
+/// Prefixes of access tokens, with the shortest length a real one has.
+const TOKEN_SHAPES: &[(&str, usize)] = &[
+    ("ghp_", 10),
+    ("gho_", 10),
+    ("ghu_", 10),
+    ("ghs_", 10),
+    ("ghr_", 10),
+    ("github_pat_", 16),
+    ("glpat-", 12),
+    ("sk-", 11),
+    ("sk_live_", 14),
+    ("sk_test_", 14),
+    ("rk_live_", 14),
+    ("whsec_", 12),
+    ("xoxa-", 11),
+    ("xoxb-", 11),
+    ("xoxp-", 11),
+    ("xoxr-", 11),
+    ("xapp-", 11),
+    ("AKIA", 20),
+    ("ASIA", 20),
+    ("AIza", 30),
+    ("ya29.", 20),
+    ("eyJ", 30),
+    ("npm_", 30),
+    ("hf_", 30),
+    ("sbp_", 30),
+    ("pypi-", 30),
+];
+
+/// Whether a part of `text` has the shape of a known access token.
+fn holds_token(text: &str) -> bool {
+    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || "_-.".contains(ch)))
+        .any(|word| {
+            TOKEN_SHAPES
+                .iter()
+                .any(|(prefix, length)| word.starts_with(prefix) && word.len() >= *length)
+        })
+}
+
+/// Path words that say what an endpoint is and cannot be a secret.
+const PLAIN_SEGMENTS: &[&str] = &["api", "mcp", "sse", "v1", "v2", "v3"];
+
+/// The URL without its user part, query, fragment and token-shaped path segments. With
+/// `whole_path`, for what is shown, every other segment of a remote address goes too: some
+/// services put the secret there and it has no shape to know it by.
+fn mask_url(url: &str, whole_path: bool) -> String {
     let end = url.find(['?', '#']).unwrap_or(url.len());
     let (base, rest) = url.split_at(end);
     let base = match base.split_once("://") {
         Some((scheme, tail)) => {
             let slash = tail.find('/').unwrap_or(tail.len());
-            match tail[..slash].rfind('@') {
-                Some(at) => format!("{scheme}://{MASK}@{}", &tail[at + 1..]),
-                None => base.to_owned(),
-            }
+            let (host, path) = tail.split_at(slash);
+            let host = match host.rfind('@') {
+                Some(at) => format!("{MASK}@{}", &host[at + 1..]),
+                None => host.to_owned(),
+            };
+            let remote = ["http", "https", "ws", "wss"]
+                .iter()
+                .any(|known| scheme.ends_with(known));
+            let path = path
+                .split('/')
+                .map(|part| {
+                    let hide = holds_token(part)
+                        || (whole_path
+                            && remote
+                            && !part.is_empty()
+                            && !PLAIN_SEGMENTS.contains(&part));
+                    if hide {
+                        MASK
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("{scheme}://{host}{path}")
         }
+        // An address with no scheme cannot be taken apart, so none of it is shown.
+        None if whole_path => MASK.to_owned(),
         None => base.to_owned(),
     };
     if rest.is_empty() {
@@ -85,21 +153,42 @@ fn mask_url(url: &str) -> String {
     }
 }
 
-fn mask_args(args: &[String]) -> Vec<String> {
+/// A flag that takes no value of its own to hide: `-v` or `--long-name`.
+fn is_flag(arg: &str) -> bool {
+    match arg.strip_prefix("--") {
+        Some(name) => {
+            let name = name.split('=').next().unwrap_or_default();
+            name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && name.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-')
+        }
+        None => arg.len() == 2 && arg.starts_with('-'),
+    }
+}
+
+/// The arguments with their secrets masked; `whole_path` as for [`mask_url`].
+fn mask_args(args: &[String], whole_path: bool) -> Vec<String> {
     let mut hide_next = false;
     args.iter()
         .map(|arg| {
-            if std::mem::take(&mut hide_next) && !arg.starts_with('-') {
+            if std::mem::take(&mut hide_next) && !is_flag(arg) {
                 return MASK.to_owned();
             }
-            if let Some((name, _)) = arg
+            if let Some((name, value)) = arg
                 .split_once('=')
-                .filter(|(name, _)| !name.contains("://") && secret_name(name))
+                .filter(|(name, _)| !name.contains("://"))
             {
-                return format!("{name}={MASK}");
+                if secret_name(name) || (holds_token(value) && !value.contains("://")) {
+                    return format!("{name}={MASK}");
+                }
+                if value.contains("://") {
+                    return format!("{name}={}", mask_url(value, whole_path));
+                }
             }
             if arg.contains("://") {
-                return mask_url(arg);
+                return mask_url(arg, whole_path);
+            }
+            if holds_token(arg) {
+                return MASK.to_owned();
             }
             if arg.starts_with('-') && secret_name(arg) {
                 hide_next = true;
@@ -129,9 +218,14 @@ fn describe(name: &str, server: &Value, scope: &str, source: &str, editable: boo
         .collect();
     json!({
         "name": name,
-        "command": text("command"),
-        "args": mask_args(&args),
-        "url": text("url").or_else(|| text("serverUrl")).map(|url| mask_url(&url)),
+        // A whole command line may be written here; only a known token shape is taken out.
+        "command": text("command").map(|line| {
+            if holds_token(&line) { MASK.to_owned() } else { line }
+        }),
+        "args": mask_args(&args, true),
+        "url": text("url")
+            .or_else(|| text("serverUrl"))
+            .map(|url| mask_url(&url, true)),
         "env": masked("env"),
         "headers": masked("headers"),
         "scope": scope,
@@ -310,7 +404,7 @@ pub(crate) fn add(root: &Path, request: &AddServer) -> Result<()> {
             {
                 return refuse("too many or too long arguments");
             }
-            if mask_args(&request.args) != request.args {
+            if holds_token(command) || mask_args(&request.args, false) != request.args {
                 return refuse("an argument looks like a secret; MPW does not write secrets");
             }
             json!({ "command": command.trim(), "args": request.args })
@@ -323,8 +417,10 @@ pub(crate) fn add(root: &Path, request: &AddServer) -> Result<()> {
             {
                 return refuse("the address must be an http or https URL");
             }
-            if mask_url(url) != url {
-                return refuse("the address holds a login or a query; MPW does not write secrets");
+            if mask_url(url, false) != url {
+                return refuse(
+                    "the address holds a login, a query or a token; MPW does not write secrets",
+                );
             }
             json!({ "type": "http", "url": url })
         }
@@ -377,9 +473,57 @@ mod tests {
         .unwrap();
         let text = view(dir.path(), None).unwrap().to_string();
         assert!(!text.contains("SECRET"), "{text}");
-        for kept in ["API", "Authorization", "--api-key", "\"ok\"", "host/x"] {
+        for kept in [
+            "API",
+            "Authorization",
+            "--api-key",
+            "\"ok\"",
+            "@host/",
+            "host/mcp",
+        ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }
+    }
+
+    #[test]
+    fn secrets_without_a_name_are_masked_by_where_and_how_they_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(PROJECT_FILE),
+            r#"{"mcpServers":{
+                "a":{"url":"https://mcp.example.test/api/s/SECRETPATH/mcp"},
+                "b":{"command":"run","args":["ghp_SECRET0123456789","sk-SECRET-0123456789",
+                     "--token","-SECRETDASH","--password","--SECRET99",
+                     "--proxy=https://host/k/SECRETPROXY","KEY_FILE=ghp_SECRET0123456789",
+                     "--use-auth","--verbose","risk-assessment","sse"]},
+                "c":{"command":"npx x ghp_SECRET0123456789","serverUrl":"host/SECRETBARE"}
+            }}"#,
+        )
+        .unwrap();
+        let text = view(dir.path(), None).unwrap().to_string();
+        assert!(!text.contains("SECRET"), "{text}");
+        for kept in [
+            "https://mcp.example.test/api/••••/••••/mcp",
+            "--verbose",
+            "risk-assessment",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_plain_path_in_an_address_can_still_be_added() {
+        let dir = tempfile::tempdir().unwrap();
+        add(
+            dir.path(),
+            &server(json!({"name": "a", "url": "https://host/team/notes/mcp"})),
+        )
+        .unwrap();
+        add(
+            dir.path(),
+            &server(json!({"name": "b", "command": "npx", "args": ["https://host/team/sse"]})),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -406,6 +550,10 @@ mod tests {
             json!({"name": "a", "command": "x", "args": ["--token=abc"]}),
             json!({"name": "a", "url": "https://u:p@host/"}),
             json!({"name": "a", "url": "https://host/?key=1"}),
+            json!({"name": "a", "url": "https://host/ghp_0123456789abcdef/mcp"}),
+            json!({"name": "a", "command": "x", "args": ["sk-0123456789abcdef"]}),
+            json!({"name": "a", "command": "x", "args": ["--token", "-abc"]}),
+            json!({"name": "a", "command": "x sk-0123456789abcdef"}),
             json!({"name": "a b", "command": "x"}),
             json!({"name": "a"}),
             json!({"name": "a", "command": "x", "url": "https://host/"}),
