@@ -252,7 +252,8 @@ impl Workspace {
             return self.open_entry(&entry);
         }
         for open in self.opened()? {
-            if topics(&open.entry.path)?.contains(id) {
+            // One broken log must not hide the other projects.
+            if topics(&open.entry.path).is_ok_and(|topics| topics.contains(id)) {
                 return Ok(open);
             }
         }
@@ -750,7 +751,8 @@ impl Workspace {
         }
         let mut taken = BTreeSet::new();
         for open in self.opened()? {
-            taken.extend(topics(&open.entry.path)?);
+            // A project whose log cannot be read does not stop the others being set up.
+            taken.extend(topics(&open.entry.path).unwrap_or_default());
         }
         if let Some(clash) = topics(&entry.path)
             .unwrap_or_default()
@@ -900,7 +902,8 @@ fn topics(root: &Path) -> Result<BTreeSet<String>> {
         .collect())
 }
 
-/// Puts the one project of a WP24 setup on the list. It was in use, so it is ready as it is.
+/// Puts the one project of a WP24 setup on the list. It is ready as it is when it was in use,
+/// which its log shows.
 fn import_project(home: &Home, registry: &Registry, project: &Path) -> Result<()> {
     let path = crate::home::resolved(project)?;
     if registry.entries()?.iter().any(|entry| entry.path == path) {
@@ -910,7 +913,8 @@ fn import_project(home: &Home, registry: &Registry, project: &Path) -> Result<()
         // It was added before and the owner took it off the list.
         return Ok(());
     }
-    let state = if path.join(".git").is_dir() && path.join(".mindplace/log").is_dir() {
+    let in_use = topics(&path).is_ok_and(|topics| !topics.is_empty());
+    let state = if path.join(".git").is_dir() && in_use {
         ProjectState::Ready
     } else {
         ProjectState::Registered

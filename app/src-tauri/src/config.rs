@@ -78,6 +78,25 @@ impl Config {
     }
 }
 
+/// Whether the daemon of the data folder `home` has `project` on its list. A daemon that could
+/// not add it only says so in its log, so the list itself is asked.
+pub fn on_daemon_list(home: &Path, project: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Listed {
+        path: PathBuf,
+    }
+    let listed = fs::read(home.join("projects.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<Listed>>(&bytes).ok())
+        .unwrap_or_default();
+    let Ok(wanted) = fs::canonicalize(project) else {
+        return false;
+    };
+    listed
+        .iter()
+        .any(|entry| fs::canonicalize(&entry.path).is_ok_and(|path| path == wanted))
+}
+
 /// `%LOCALAPPDATA%\MindPlaceWorkstation`, or the XDG data folder: the daemon's own default.
 pub fn default_home() -> Result<PathBuf, String> {
     let variable = |name: &str| {
@@ -218,6 +237,30 @@ mod tests {
         config.save(dir.path()).expect("save");
         let text = fs::read_to_string(dir.path().join(FILE_NAME)).expect("read");
         assert!(!text.contains("\"project\""), "{text}");
+    }
+
+    #[test]
+    fn a_project_counts_as_handed_over_only_once_it_is_on_the_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, project, other) = (
+            dir.path().join("home"),
+            dir.path().join("project"),
+            dir.path().join("other"),
+        );
+        for folder in [&home, &project, &other] {
+            fs::create_dir_all(folder).expect("mkdir");
+        }
+        // No list yet, and a list without it: the daemon did not take the project.
+        assert!(!on_daemon_list(&home, &project));
+        let list = |path: &Path| {
+            let text = serde_json::json!([{ "id": "a", "path": path, "name": "a" }]);
+            fs::write(home.join("projects.json"), text.to_string()).expect("write");
+        };
+        list(&other);
+        assert!(!on_daemon_list(&home, &project));
+        list(&project);
+        assert!(on_daemon_list(&home, &project));
+        assert!(on_daemon_list(&home, &project.join(".")));
     }
 
     #[test]

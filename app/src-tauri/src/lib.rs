@@ -261,14 +261,16 @@ async fn start_workstation(
         let import = config.take_over();
         state.stop();
         let running = daemon::start(&Settings {
-            home,
+            home: home.clone(),
             import: import.clone(),
             eval_root: config.eval_root.clone(),
             daemon: daemon_program,
             ui,
         })?;
-        if import.is_some() && running.owned() {
-            // It is on the daemon's list now.
+        let handed_over = import
+            .as_deref()
+            .is_some_and(|project| config::on_daemon_list(&home, project));
+        if handed_over && running.owned() {
             config.project = None;
         }
         remember(&state.config_dir, config)?;

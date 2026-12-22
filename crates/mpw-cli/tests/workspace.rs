@@ -999,6 +999,52 @@ fn rules_and_mcp_servers_are_changed_without_losing_what_was_there() {
 }
 
 #[test]
+fn an_older_setup_without_a_log_still_has_to_be_initialized() {
+    let old = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(old.path()).unwrap();
+    let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+    fs::create_dir_all(root.join(".mindplace/log")).unwrap();
+    fs::write(root.join(".mindplace/log/.gitkeep"), "").unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "old"]);
+
+    let world = World::with(&["--project", root.to_str().unwrap()], true);
+    let list = world.get("workspace/projects");
+    assert_eq!(list[0]["state"], "registered", "{list}");
+    let id = list[0]["id"].clone();
+    world.post("workspace/projects/init/apply", json!({ "id": id }));
+    assert_eq!(world.get("workspace/projects")[0]["state"], "ready");
+}
+
+#[test]
+fn one_damaged_log_does_not_hide_the_other_projects() {
+    let world = World::new();
+    let (damaged, broken) = world.ready("damaged");
+    let (_, healthy) = world.ready("healthy");
+    assert_eq!(world.public("/v1/projects/healthy").0, 200);
+    fs::write(
+        damaged.join(".mindplace/log/01ARZ3NDEKTSV4RRFFQ69G5F01.jsonl"),
+        "not a record\n",
+    )
+    .unwrap();
+
+    assert_eq!(world.project(&broken)["state"], "error");
+    let (status, project) = world.public("/v1/projects/healthy");
+    assert_eq!(status, 200, "{project}");
+    assert_eq!(world.public(&format!("/v1/projects/{healthy}")).0, 200);
+    // Asked for by itself, the damaged one says what is wrong with it.
+    let (status, error) = world.public(&format!("/v1/projects/{broken}"));
+    assert!(status >= 400, "{error}");
+    assert!(
+        !error.to_string().contains("no project with that id"),
+        "{error}"
+    );
+    let (_, third) = world.ready("third");
+    assert_eq!(world.project(&third)["state"], "ready");
+}
+
+#[test]
 fn the_project_of_an_older_setup_joins_the_list_once() {
     let old = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(old.path()).unwrap();
