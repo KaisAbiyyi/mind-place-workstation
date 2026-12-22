@@ -28,6 +28,7 @@ Satu WP = satu sesi implementasi, satu branch, satu PR, tes termasuk. Claim di b
 | [MPW-WP20](MPW-WP20.md) | Mobile companion | WP16, WP19, MP-R1-WP08 (repo Mind Place) | Backlog | — | #20 |
 | [MPW-WP21](MPW-WP21.md) | UI v2 read: Workstation content for the Mind Place shell (mockup layout, UI2 style) | WP11 | Ready | C | #31 |
 | [MPW-WP25](MPW-WP25.md) | Alur owner end-to-end: agent setup terisolasi, proyek dari folder apa pun, initiate, sesi, rules, Connections | WP10, WP12, WP15, WP16, WP21, WP24 | Ready | Owner | #56 |
+| [MPW-WP26](MPW-WP26.md) | Deteksi otomatis akun agent dan profil per sesi | WP25, keputusan owner K1 | Blocked | Owner | #59 |
 
 ## Graf dependensi
 
@@ -56,6 +57,7 @@ flowchart TD
   WP21["WP21 · UI v2 read: Workstation content for the Mind Place shell"]
   WP24["WP24 · Tauri 2 desktop shell"]
   WP25["WP25 · Alur owner end-to-end"]
+  WP26["WP26 · Deteksi akun agent dan profil per sesi"]
   MPR1["MP-R1-WP04, MP-R1-WP05<br/>(repo Mind Place)"]
   MPR8["MP-R1-WP08<br/>(repo Mind Place)"]
   WP01 --> WP02
@@ -90,6 +92,7 @@ flowchart TD
   WP15 --> WP25
   WP16 --> WP25
   WP24 --> WP25
+  WP25 --> WP26
   MPR1 -.-> WP19
   MPR8 -.-> WP20
 ```
