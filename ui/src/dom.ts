@@ -12,6 +12,10 @@ export interface DomEvent {
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
+  readonly altKey?: boolean;
+  /** True while an input method is still composing the text. */
+  readonly isComposing?: boolean;
+  readonly clipboardData?: { getData(type: string): string } | null;
   readonly button?: number;
   readonly key?: string;
 }
@@ -30,6 +34,8 @@ export interface DomNode {
   contains?(node: DomNode): boolean;
   querySelectorAll?(selector: string): ArrayLike<DomNode>;
   getClientRects?(): { readonly length: number };
+  getBoundingClientRect?(): { readonly width: number; readonly height: number };
+  readonly clientWidth?: number;
   scrollTop?: number;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;
@@ -44,6 +50,27 @@ export interface DomDocument {
   createElementNS(namespace: string, tagName: string): DomNode;
   /** The element that has keyboard focus, if it is one of ours. */
   readonly activeElement?: DomNode | null;
+}
+
+/**
+ * Remembers where each `data-keep-scroll` element below `parent` is scrolled to, and returns
+ * what puts it back after a redraw. Call it before the new content is built: a node that is
+ * appended to a new wrapper has left the page, and its position, already. One that was at its
+ * end stays at the end.
+ */
+export function keepScroll(parent: DomNode): () => void {
+  const kept = Array.from(parent.querySelectorAll?.("[data-keep-scroll]") ?? [], (node) => ({
+    node,
+    top: node.scrollTop ?? 0,
+    atEnd: (node.scrollHeight ?? 0) - (node.scrollTop ?? 0) - (node.clientHeight ?? 0) < 24,
+  }));
+  return () => {
+    for (const { node, top, atEnd } of kept) {
+      if (parent.contains?.(node) === true && node.scrollHeight !== undefined) {
+        node.scrollTop = atEnd ? node.scrollHeight : top;
+      }
+    }
+  };
 }
 
 /**

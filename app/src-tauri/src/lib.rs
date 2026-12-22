@@ -4,13 +4,15 @@
 //!
 //! One click opens the whole Workstation:
 //!
-//! 1. The window first shows `app/shell/` (a small folder picker, skipped once a project is
-//!    chosen). Only the commands below can be called from it.
-//! 2. [`start_workstation`] attaches to the project's `mpw-daemon` or starts one on loopback
-//!    with the built `ui/`, and the window moves to that daemon's origin. The UI is therefore
-//!    same-origin with `/v1/operator/*`, which is what the daemon requires.
-//! 3. The UI asks [`operator_credential`] for the owner credential. Only the window's own
-//!    daemon page may ask; the value never appears in a URL, a log or a command line.
+//! 1. The window first shows `app/shell/`, which starts the daemon at once; its folder choices
+//!    appear only when something is wrong or the owner asks for them.
+//! 2. [`start_workstation`] attaches to the `mpw-daemon` of the data folder (`MPW_HOME`) or
+//!    starts one on loopback with the built `ui/`, and the window moves to that daemon's origin.
+//!    The UI is therefore same-origin with `/v1/operator/*`, which is what the daemon requires.
+//!    Projects are on the daemon's list; the project of a WP24 setup is put there once.
+//! 3. The UI asks [`operator_credential`] for the owner credential, [`pick_project_folder`] for
+//!    a folder and [`change_home`] to use another data folder. Only the window's own daemon page
+//!    may ask; the credential never appears in a URL, a log or a command line.
 //! 4. When the app ends, a daemon it started is stopped (and a job object ends it even if the
 //!    app is killed). A daemon that was already running is left alone.
 
@@ -23,13 +25,13 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use config::Config;
 use daemon::{Running, Settings};
 
 const MAIN_WINDOW: &str = "main";
-const MENU_CHANGE: &str = "mpw-change-project";
+const MENU_CHANGE: &str = "mpw-change-folders";
 const MENU_RESTART: &str = "mpw-restart";
 
 struct AppState {
@@ -58,11 +60,13 @@ impl AppState {
 /// What the picker page shows. It carries paths and facts, never the credential.
 #[derive(Serialize)]
 struct StateView {
-    project: Option<String>,
+    /// The chosen data folder; `None` is the default one.
+    home: Option<String>,
+    default_home: Option<String>,
     eval_root: Option<String>,
     /// Why the app cannot start yet, if it cannot.
     problem: Option<String>,
-    /// True when the saved choices are enough to start without asking.
+    /// True when the app can start without asking anything.
     ready: bool,
 }
 
@@ -91,6 +95,9 @@ fn effective_config(dir: &Path) -> Result<Config, String> {
     if let Some(root) = env_choice("MPW_APP_EVAL_ROOT") {
         config.eval_root = Some(PathBuf::from(root));
     }
+    if let Some(home) = env_choice("MPW_HOME") {
+        config.home = Some(PathBuf::from(home));
+    }
     Ok(config)
 }
 
@@ -107,86 +114,166 @@ fn programs() -> Result<(PathBuf, PathBuf), String> {
 
 #[tauri::command]
 fn app_state(state: State<'_, AppState>) -> StateView {
+    let default_home = path_text(&config::default_home().ok());
     match effective_config(&state.config_dir) {
         Err(problem) => StateView {
-            project: None,
+            home: None,
+            default_home,
             eval_root: None,
             problem: Some(problem),
             ready: false,
         },
         Ok(config) => {
-            let problem = programs().err().or_else(|| {
-                config
-                    .project
-                    .as_deref()
-                    .map(config::validate_project)
-                    .and_then(Result::err)
-            });
+            let problem = programs().err().or_else(|| home_of(&config).err());
             StateView {
-                ready: config.project.is_some() && problem.is_none(),
-                project: path_text(&config.project),
+                home: path_text(&config.home),
+                default_home,
                 eval_root: path_text(&config.eval_root),
+                ready: problem.is_none(),
                 problem,
             }
         }
     }
 }
 
-/// Opens the native folder dialog. `kind` is `project` or `eval_root`.
+/// The data folder in use: the chosen one, else the default.
+fn home_of(config: &Config) -> Result<PathBuf, String> {
+    match &config.home {
+        Some(home) => config::validate_home(home),
+        None => config::default_home(),
+    }
+}
+
+/// The native folder dialog, over the window that asked.
+fn pick_folder(window: &WebviewWindow, title: &str) -> Option<PathBuf> {
+    window
+        .dialog()
+        .file()
+        .set_title(title)
+        .set_parent(window)
+        .blocking_pick_folder()
+        .and_then(|chosen| chosen.into_path().ok())
+}
+
+/// Opens the native folder dialog for the first page. `kind` is `home` or `eval_root`.
 #[tauri::command]
-async fn choose_folder(app: AppHandle, kind: String) -> Result<Option<String>, String> {
+async fn choose_folder(window: WebviewWindow, kind: String) -> Result<Option<String>, String> {
     let title = match kind.as_str() {
-        "project" => "Pilih folder proyek (root repositori git)",
+        "home" => "Pilih lokasi data Mind Place Workstation",
         "eval_root" => "Pilih folder data evaluasi",
         _ => return Err("unknown folder kind".into()),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title(title)
-            .blocking_pick_folder()
-            .and_then(|chosen| chosen.into_path().ok())
-            .map(|path| path.to_string_lossy().into_owned())
+        let Some(picked) = pick_folder(&window, title) else {
+            return Ok(None);
+        };
+        let chosen = if kind == "home" {
+            config::home_in(&picked)?
+        } else {
+            picked
+        };
+        Ok(Some(chosen.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// The folder the owner picks for a new project. Adding and checking it is the daemon's work.
+#[tauri::command]
+async fn pick_project_folder(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    from_daemon_page(&window, &state, |_| ())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        pick_folder(&window, "Pilih folder proyek").map(|path| path.to_string_lossy().into_owned())
     })
     .await
     .map_err(|err| err.to_string())
+}
+
+/// Lets the owner use another data folder. The app then starts again with it; what is in the old
+/// folder stays there. Returns the new folder, or `None` when the owner decided otherwise.
+#[tauri::command]
+async fn change_home(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    from_daemon_page(&window, &state, |_| ())?;
+    if env_choice("MPW_HOME").is_some() {
+        return Err("MPW_HOME decides the data location for this run".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = pick_folder(&window, "Pilih lokasi data Mind Place Workstation") else {
+            return Ok(None);
+        };
+        let home = config::home_in(&picked)?;
+        let agreed = window
+            .dialog()
+            .message(format!(
+                "Pakai {}?\n\nSesi yang sedang berjalan ditutup dan aplikasi dimulai ulang. \
+                 Data di lokasi lama tidak dipindah atau dihapus.",
+                home.display()
+            ))
+            .title("Lokasi data")
+            .parent(&window)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Pakai lokasi ini".into(),
+                "Batal".into(),
+            ))
+            .blocking_show();
+        if !agreed {
+            return Ok(None);
+        }
+        let app = window.app_handle();
+        let dir = &app.state::<AppState>().config_dir;
+        let mut saved = Config::load(dir)?;
+        saved.home = Some(home.clone());
+        saved.save(dir)?;
+        back_to_shell(app, "");
+        Ok(Some(home.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Saves the folder choices, attaches to or starts the daemon, and returns where the UI is.
 #[tauri::command]
 async fn start_workstation(
     app: AppHandle,
-    project: String,
+    home: Option<String>,
     eval_root: Option<String>,
 ) -> Result<StartView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _lifecycle = state.lifecycle.lock().map_err(|_| "state is poisoned")?;
-        let project = config::validate_project(Path::new(&project))?;
-        let eval_root = match eval_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            Some(text) => Some(config::validate_eval_root(Path::new(text))?),
-            None => None,
+        let chosen = |text: Option<String>| {
+            text.map(|text| PathBuf::from(text.trim()))
+                .filter(|path| !path.as_os_str().is_empty())
         };
+        let mut config = effective_config(&state.config_dir)?;
+        config.home = chosen(home);
+        config.eval_root = chosen(eval_root)
+            .map(|path| config::validate_eval_root(&path))
+            .transpose()?;
+        let home = home_of(&config)?;
         let (daemon_program, ui) = programs()?;
-        let saved = Config {
-            project: Some(project.clone()),
-            eval_root: eval_root.clone(),
-        };
-        // Folder choices made through the environment are for one run and are not saved.
-        if env_choice("MPW_APP_PROJECT").is_none() {
-            saved.save(&state.config_dir)?;
-        }
+        let import = config.take_over();
         state.stop();
         let running = daemon::start(&Settings {
-            project,
-            eval_root,
+            home: home.clone(),
+            import: import.clone(),
+            eval_root: config.eval_root.clone(),
             daemon: daemon_program,
             ui,
         })?;
+        let handed_over = import
+            .as_deref()
+            .is_some_and(|project| config::on_daemon_list(&home, project));
+        if handed_over && running.owned() {
+            config.project = None;
+        }
+        remember(&state.config_dir, config)?;
         let view = StartView {
             url: format!("{}/", running.origin()),
             attached: !running.owned(),
@@ -202,13 +289,31 @@ async fn start_workstation(
     .map_err(|err| err.to_string())?
 }
 
-/// The owner credential, for the UI page of the daemon this window is showing and nobody else.
-#[tauri::command]
-fn operator_credential(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
-    let denied = || "the operator credential is not available here".to_owned();
+/// Saves the choices. What the environment decided is for one run and is not saved.
+fn remember(dir: &Path, mut config: Config) -> Result<(), String> {
+    let saved = Config::load(dir)?;
+    if env_choice("MPW_HOME").is_some() {
+        config.home = saved.home.clone();
+    }
+    if env_choice("MPW_APP_EVAL_ROOT").is_some() {
+        config.eval_root = saved.eval_root.clone();
+    }
+    if env_choice("MPW_APP_PROJECT").is_some() {
+        config.project = saved.project.clone();
+    }
+    if config == saved {
+        return Ok(());
+    }
+    config.save(dir)
+}
+
+/// Runs `read` for the UI page of the daemon this window is showing, and for nobody else.
+fn from_daemon_page<T>(
+    window: &WebviewWindow,
+    state: &AppState,
+    read: impl FnOnce(&Running) -> T,
+) -> Result<T, String> {
+    let denied = || "this is not available here".to_owned();
     if window.label() != MAIN_WINDOW {
         return Err(denied());
     }
@@ -218,10 +323,19 @@ fn operator_credential(
     if !daemon::same_origin(url.as_str(), daemon.origin()) {
         return Err(denied());
     }
-    Ok(daemon.token().expose().to_owned())
+    Ok(read(daemon))
 }
 
-/// Whether the window may load `url`: the picker page, or the daemon this app is using.
+/// The owner credential of the daemon this window is showing.
+#[tauri::command]
+fn operator_credential(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    from_daemon_page(&window, &state, |daemon| daemon.token().expose().to_owned())
+}
+
+/// Whether the window may load `url`: the first page, or the daemon this app is using.
 fn navigation_allowed(app: &AppHandle, url: &tauri::Url) -> bool {
     let local = matches!(url.scheme(), "tauri" | "about")
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
@@ -244,7 +358,7 @@ fn shell_url() -> &'static str {
     }
 }
 
-/// Stops the daemon this app started and returns the window to the picker. It waits for a start
+/// Stops the daemon this app started and returns the window to the first page. It waits for a start
 /// that is still running (the lifecycle lock), so it runs off the UI thread.
 fn back_to_shell(app: &AppHandle, query: &'static str) {
     let app = app.clone();
@@ -266,7 +380,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Berkas",
         true,
         &[
-            &MenuItem::with_id(app, MENU_CHANGE, "Ganti folder proyek…", true, None::<&str>)?,
+            &MenuItem::with_id(app, MENU_CHANGE, "Lokasi data…", true, None::<&str>)?,
             &MenuItem::with_id(app, MENU_RESTART, "Mulai ulang daemon", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::quit(app, Some("Keluar"))?,
@@ -284,7 +398,9 @@ pub fn run() {
             app_state,
             choose_folder,
             start_workstation,
-            operator_credential
+            operator_credential,
+            pick_project_folder,
+            change_home
         ])
         .setup(|app| {
             let config_dir = match std::env::var_os("MPW_APP_CONFIG_DIR").filter(|v| !v.is_empty())
@@ -337,14 +453,17 @@ mod tests {
         // Only the saved file is read when the environment is silent.
         let dir = tempfile::tempdir().expect("tempdir");
         let saved = Config {
-            project: Some(PathBuf::from("D:/saved")),
-            eval_root: None,
+            home: Some(PathBuf::from("D:/saved")),
+            ..Config::default()
         };
         saved.save(dir.path()).expect("save");
-        if std::env::var_os("MPW_APP_PROJECT").is_none()
-            && std::env::var_os("MPW_APP_EVAL_ROOT").is_none()
+        if ["MPW_APP_PROJECT", "MPW_APP_EVAL_ROOT", "MPW_HOME"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
         {
             assert_eq!(effective_config(dir.path()), Ok(saved));
+            remember(dir.path(), Config::default()).expect("save");
+            assert_eq!(Config::load(dir.path()), Ok(Config::default()));
         }
     }
 

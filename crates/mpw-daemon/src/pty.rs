@@ -137,11 +137,13 @@ pub(crate) struct SpawnedPty {
     pub reader: JoinHandle<Option<String>>,
 }
 
+/// Starts a command in a PTY. Without a `log_path` its output stays in memory only and is not
+/// scanned for a session id: a login terminal may show codes that must not be kept.
 pub(crate) fn spawn(
     dispatch: String,
     spec: &CommandSpec,
     size: PtySizeSpec,
-    log_path: PathBuf,
+    log_path: Option<PathBuf>,
     initial_offset: u64,
 ) -> Result<SpawnedPty> {
     let pty_system = native_pty_system();
@@ -154,8 +156,20 @@ pub(crate) fn spawn(
     for arg in &spec.args {
         command.arg(arg);
     }
-    for key in &spec.env_remove {
-        command.env_remove(key);
+    // The builder adds variables from the Windows registry that this process does not have.
+    // Start from this process's own environment so `env_remove` covers everything.
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
+        let removed = spec.env_remove.iter().any(|name| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(&key)
+            } else {
+                *name == key
+            }
+        });
+        if !removed {
+            command.env(key, value);
+        }
     }
     for (key, value) in &spec.env_set {
         command.env(key, value);
@@ -200,7 +214,8 @@ pub(crate) fn spawn(
 
     let reader_handle = Arc::clone(&handle);
     let join = std::thread::spawn(move || {
-        let mut log = open_log(&log_path);
+        let recorded = log_path.is_some();
+        let mut log = log_path.as_deref().and_then(open_log);
         let mut remaining_log = log
             .as_ref()
             .and_then(|file| file.metadata().ok())
@@ -237,7 +252,7 @@ pub(crate) fn spawn(
                             }
                         }
                     }
-                    if found_session_id.is_none() {
+                    if recorded && found_session_id.is_none() {
                         found_session_id = scan_session_id(&mut line_tail, slice);
                     }
                     if let Ok(mut state) = reader_handle.state.lock() {
@@ -410,9 +425,14 @@ impl PtyHandle {
             .killer
             .lock()
             .map_err(|_| MpwError::Unavailable("PTY killer lock poisoned".into()))?;
-        killer
-            .kill()
-            .map_err(|err| MpwError::Unavailable(format!("kill PTY child: {err}")))
+        match killer.kill() {
+            // portable-pty reports a successful TerminateProcess as an error on Windows, so
+            // its answer says nothing there. The session shows when the program has ended.
+            Err(err) if !cfg!(windows) => {
+                Err(MpwError::Unavailable(format!("kill PTY child: {err}")))
+            }
+            _ => Ok(()),
+        }
     }
 }
 

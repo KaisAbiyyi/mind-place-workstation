@@ -4,7 +4,8 @@
 //! * A daemon this app starts is stopped when the app ends, and it dies with the app even if
 //!   the app is killed (a Windows job object). A daemon that was already running is only
 //!   attached to and is never stopped.
-//! * The owner credential is read from the project's own file, held in memory in a [`Secret`]
+//! * One daemon serves every project of one data folder (`MPW_HOME`, `MPW-WP25`).
+//! * The owner credential is read from the data folder's own file, held in memory in a [`Secret`]
 //!   and never printed, logged, put in a URL or handed to a command line.
 
 use std::collections::VecDeque;
@@ -18,10 +19,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const TOKEN_FILE: &str = ".git/mpw-daemon-owner-token";
-const DISCOVERY_FILE: &str = ".mindplace/daemon/endpoint.json";
-const LOCK_FILE: &str = ".mindplace/daemon/daemon.lock";
-const STATE_DIR: &str = ".mindplace/daemon";
+const TOKEN_FILE: &str = "daemon/owner-token";
+const DISCOVERY_FILE: &str = "daemon/endpoint.json";
+const LOCK_FILE: &str = "daemon/daemon.lock";
+const STATE_DIR: &str = "daemon";
 const LISTEN_PREFIX: &str = "mpw-daemon API on http://";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,7 +53,10 @@ impl std::fmt::Debug for Secret {
 /// What the daemon is started with.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    pub project: PathBuf,
+    /// The data folder; the daemon creates it.
+    pub home: PathBuf,
+    /// The one project of a WP24 setup, for the daemon to put on its list.
+    pub import: Option<PathBuf>,
     pub eval_root: Option<PathBuf>,
     pub daemon: PathBuf,
     pub ui: PathBuf,
@@ -102,45 +106,45 @@ impl Drop for Running {
     }
 }
 
-/// Attaches to the project's running daemon, or starts one.
+/// Attaches to the data folder's running daemon, or starts one.
 pub fn start(settings: &Settings) -> Result<Running, String> {
-    if let Some(running) = attach(&settings.project)? {
+    if let Some(running) = attach(&settings.home)? {
         return Ok(running);
     }
     spawn(settings)
 }
 
-/// Attaches only to a live daemon of this very project. The recorded endpoint alone proves
+/// Attaches only to a live daemon of this very data folder. The recorded endpoint alone proves
 /// nothing: it outlives the daemon, and its port may since belong to another program or to
-/// another project's daemon. So the daemon's lock must be held, and the daemon that answers must
-/// say it is running with this project's state folder, before the app trusts it with anything.
-fn attach(project: &Path) -> Result<Option<Running>, String> {
-    if !daemon_lock_held(project) {
-        // No daemon is alive for this project; whatever endpoint is on disk is a leftover.
+/// another folder's daemon. So the daemon's lock must be held, and the daemon that answers must
+/// say it is running with this data folder, before the app trusts it with anything.
+fn attach(home: &Path) -> Result<Option<Running>, String> {
+    if !daemon_lock_held(home) {
+        // No daemon is alive for this folder; whatever endpoint is on disk is a leftover.
         return Ok(None);
     }
-    let Some(address) = discovery_address(project) else {
+    let Some(address) = discovery_address(home) else {
         return Ok(None);
     };
     let Some(health) = health_of(address) else {
         return Ok(None);
     };
-    if !health.belongs_to(project) {
+    if !health.belongs_to(home) {
         return Err(format!(
             "{address} is recorded as the daemon of {} but is not that daemon; \
-             stop what is using it or remove .mindplace/daemon/endpoint.json",
-            project.display()
+             stop what is using it or remove daemon/endpoint.json in that folder",
+            home.display()
         ));
     }
     if !serves_ui(address) {
         return Err(format!(
             "an mpw-daemon is already running for {} without a UI; stop it and open the app again",
-            project.display()
+            home.display()
         ));
     }
     Ok(Some(Running {
         origin: origin_of(address),
-        token: read_token(project)?,
+        token: read_token(home)?,
         child: None,
         #[cfg(windows)]
         job: None,
@@ -151,11 +155,14 @@ fn spawn(settings: &Settings) -> Result<Running, String> {
     let mut command = Command::new(&settings.daemon);
     command
         .arg("serve")
-        .arg("--project")
-        .arg(&settings.project)
+        .arg("--home")
+        .arg(&settings.home)
         .args(["--bind", "127.0.0.1:0"])
         .arg("--ui")
         .arg(&settings.ui);
+    if let Some(project) = &settings.import {
+        command.arg("--project").arg(project);
+    }
     if let Some(root) = &settings.eval_root {
         command.arg("--eval-root").arg(root);
     }
@@ -237,10 +244,10 @@ fn spawn(settings: &Settings) -> Result<Running, String> {
         }
     };
     // From here an early return drops `running`, which stops the child.
-    if !wait_for_daemon(address, &settings.project, Duration::from_secs(5)) {
+    if !wait_for_daemon(address, &settings.home, Duration::from_secs(5)) {
         return Err(failure("mpw-daemon did not answer /health", &errors));
     }
-    running.token = read_token(&settings.project)?;
+    running.token = read_token(&settings.home)?;
     running.origin = origin_of(address);
     Ok(running)
 }
@@ -293,9 +300,9 @@ pub fn same_origin(url: &str, origin: &str) -> bool {
     }
 }
 
-/// Reads the owner credential the daemon wrote for this project.
-pub fn read_token(project: &Path) -> Result<Secret, String> {
-    let path = project.join(TOKEN_FILE);
+/// Reads the owner credential the daemon wrote for this data folder.
+pub fn read_token(home: &Path) -> Result<Secret, String> {
+    let path = home.join(TOKEN_FILE);
     let file = fs::File::open(&path).map_err(|err| {
         format!(
             "cannot read the daemon credential ({}): {err}",
@@ -313,8 +320,8 @@ pub fn read_token(project: &Path) -> Result<Secret, String> {
     Ok(Secret::new(text))
 }
 
-fn discovery_address(project: &Path) -> Option<SocketAddr> {
-    let file = fs::File::open(project.join(DISCOVERY_FILE)).ok()?;
+fn discovery_address(home: &Path) -> Option<SocketAddr> {
+    let file = fs::File::open(home.join(DISCOVERY_FILE)).ok()?;
     let mut bytes = Vec::new();
     file.take(1024).read_to_end(&mut bytes).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -354,9 +361,9 @@ struct Health {
 }
 
 impl Health {
-    /// True for a running daemon whose state folder is this project's.
-    fn belongs_to(&self, project: &Path) -> bool {
-        self.status == "running" && same_path(&self.state_dir, &project.join(STATE_DIR))
+    /// True for a running daemon whose state folder is in this data folder.
+    fn belongs_to(&self, home: &Path) -> bool {
+        self.status == "running" && same_path(&self.state_dir, &home.join(STATE_DIR))
     }
 }
 
@@ -381,13 +388,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// True while a live daemon holds this project's daemon lock (the daemon takes it for its whole
+/// True while a live daemon holds this data folder's daemon lock (the daemon takes it for its whole
 /// life, and the system drops it if the daemon dies). The lock is only tried, never kept.
-fn daemon_lock_held(project: &Path) -> bool {
+fn daemon_lock_held(home: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(project.join(LOCK_FILE))
+        .open(home.join(LOCK_FILE))
     else {
         return false;
     };
@@ -407,15 +414,15 @@ fn is_healthy(address: SocketAddr) -> bool {
     http_get(address, "/health").is_ok_and(|(status, _)| status == 200)
 }
 
-/// True when the daemon behind `address` is running for `project`.
-fn is_daemon_of(address: SocketAddr, project: &Path) -> bool {
-    health_of(address).is_some_and(|health| health.belongs_to(project))
+/// True when the daemon behind `address` is running for `home`.
+fn is_daemon_of(address: SocketAddr, home: &Path) -> bool {
+    health_of(address).is_some_and(|health| health.belongs_to(home))
 }
 
-fn wait_for_daemon(address: SocketAddr, project: &Path, within: Duration) -> bool {
+fn wait_for_daemon(address: SocketAddr, home: &Path, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     loop {
-        if is_daemon_of(address, project) {
+        if is_daemon_of(address, home) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -535,7 +542,7 @@ mod tests {
 
     #[test]
     fn listen_line_gives_only_a_loopback_socket() {
-        let line = "mpw-daemon API on http://127.0.0.1:51234 (project D:\\work\\project)";
+        let line = "mpw-daemon API on http://127.0.0.1:51234 (home D:\\work\\project)";
         assert_eq!(parse_listen_line(line), Some(loopback(51234)));
         assert_eq!(
             parse_listen_line(&format!("  {line}\r\n")),
@@ -600,7 +607,7 @@ mod tests {
     fn token_file_must_be_a_64_hex_credential() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(read_token(dir.path()).is_err());
-        fs::create_dir(dir.path().join(".git")).expect("mkdir");
+        fs::create_dir(dir.path().join(STATE_DIR)).expect("mkdir");
         let path = dir.path().join(TOKEN_FILE);
         fs::write(&path, "short").expect("write");
         assert!(read_token(dir.path()).is_err());
@@ -754,26 +761,25 @@ mod tests {
         serde_json::json!({ "status": status, "state_dir": state_dir }).to_string()
     }
 
-    /// A project folder whose recorded endpoint is `address`, with a credential file.
-    fn recorded_project(address: SocketAddr) -> tempfile::TempDir {
-        let project = tempfile::tempdir().expect("tempdir");
-        fs::create_dir_all(project.path().join(STATE_DIR)).expect("state dir");
+    /// A data folder whose recorded endpoint is `address`, with a credential file.
+    fn recorded_home(address: SocketAddr) -> tempfile::TempDir {
+        let home = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(home.path().join(STATE_DIR)).expect("state dir");
         fs::write(
-            project.path().join(DISCOVERY_FILE),
+            home.path().join(DISCOVERY_FILE),
             serde_json::json!({ "address": address.to_string() }).to_string(),
         )
         .expect("endpoint");
-        fs::write(project.path().join(LOCK_FILE), b"").expect("lock file");
-        fs::create_dir_all(project.path().join(".git")).expect("git dir");
-        fs::write(project.path().join(TOKEN_FILE), "ab".repeat(32)).expect("token");
-        project
+        fs::write(home.path().join(LOCK_FILE), b"").expect("lock file");
+        fs::write(home.path().join(TOKEN_FILE), "ab".repeat(32)).expect("token");
+        home
     }
 
-    fn hold_lock(project: &Path) -> fs::File {
+    fn hold_lock(home: &Path) -> fs::File {
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(project.join(LOCK_FILE))
+            .open(home.join(LOCK_FILE))
             .expect("lock file");
         file.lock().expect("lock");
         file
@@ -783,57 +789,57 @@ mod tests {
     fn a_leftover_endpoint_is_not_trusted_when_no_daemon_holds_the_lock() {
         // The port now belongs to something that answers like a daemon would.
         let (address, server) = serve_replies(vec![]);
-        let project = recorded_project(address);
-        assert!(!daemon_lock_held(project.path()));
-        assert!(attach(project.path()).expect("no error").is_none());
+        let home = recorded_home(address);
+        assert!(!daemon_lock_held(home.path()));
+        assert!(attach(home.path()).expect("no error").is_none());
         server.join().expect("server");
         // No lock file at all is the same.
-        fs::remove_file(project.path().join(LOCK_FILE)).expect("remove");
-        assert!(attach(project.path()).expect("no error").is_none());
+        fs::remove_file(home.path().join(LOCK_FILE)).expect("remove");
+        assert!(attach(home.path()).expect("no error").is_none());
     }
 
     #[test]
-    fn attach_needs_the_running_daemon_of_this_project() {
-        // A daemon of another project (or a read-only server) behind the recorded port.
-        for (status, other_project) in [("running", true), ("read-only", false)] {
+    fn attach_needs_the_running_daemon_of_this_folder() {
+        // A daemon of another home (or a read-only server) behind the recorded port.
+        for (status, other_home) in [("running", true), ("read-only", false)] {
             let elsewhere = tempfile::tempdir().expect("tempdir");
-            let project = recorded_project(SocketAddr::from(([127, 0, 0, 1], 9)));
-            let state = if other_project {
+            let home = recorded_home(SocketAddr::from(([127, 0, 0, 1], 9)));
+            let state = if other_home {
                 elsewhere.path().join(STATE_DIR)
             } else {
-                project.path().join(STATE_DIR)
+                home.path().join(STATE_DIR)
             };
             fs::create_dir_all(&state).expect("state");
             let (address, server) =
                 serve_replies(vec![json_reply(&health_json(status, &state)), html_reply()]);
             fs::write(
-                project.path().join(DISCOVERY_FILE),
+                home.path().join(DISCOVERY_FILE),
                 serde_json::json!({ "address": address.to_string() }).to_string(),
             )
             .expect("endpoint");
-            let _lock = hold_lock(project.path());
-            let error = attach(project.path()).expect_err("must refuse");
+            let _lock = hold_lock(home.path());
+            let error = attach(home.path()).expect_err("must refuse");
             assert!(error.contains("is not that daemon"), "{status}: {error}");
             drop(server);
         }
     }
 
     #[test]
-    fn attach_takes_the_live_daemon_of_this_project() {
-        let project = recorded_project(SocketAddr::from(([127, 0, 0, 1], 9)));
-        let state = project.path().join(STATE_DIR);
+    fn attach_takes_the_live_daemon_of_this_folder() {
+        let home = recorded_home(SocketAddr::from(([127, 0, 0, 1], 9)));
+        let state = home.path().join(STATE_DIR);
         let (address, server) = serve_replies(vec![
             json_reply(&health_json("running", &state)),
             html_reply(),
         ]);
         fs::write(
-            project.path().join(DISCOVERY_FILE),
+            home.path().join(DISCOVERY_FILE),
             serde_json::json!({ "address": address.to_string() }).to_string(),
         )
         .expect("endpoint");
-        let _lock = hold_lock(project.path());
-        assert!(daemon_lock_held(project.path()));
-        let running = attach(project.path())
+        let _lock = hold_lock(home.path());
+        assert!(daemon_lock_held(home.path()));
+        let running = attach(home.path())
             .expect("attaches")
             .expect("a daemon is there");
         assert!(!running.owned());
@@ -845,9 +851,9 @@ mod tests {
     #[test]
     fn a_reply_that_is_not_a_daemon_health_is_not_attached() {
         let (address, server) = serve_replies(vec![json_reply("hello, not json")]);
-        let project = recorded_project(address);
-        let _lock = hold_lock(project.path());
-        assert!(attach(project.path()).expect("no error").is_none());
+        let home = recorded_home(address);
+        let _lock = hold_lock(home.path());
+        assert!(attach(home.path()).expect("no error").is_none());
         server.join().expect("server");
     }
 
@@ -877,12 +883,14 @@ mod tests {
             eprintln!("skipped: build mpw-daemon and ui/dist first");
             return;
         };
+        let data = tempfile::tempdir().expect("tempdir");
         let project = tempfile::tempdir().expect("tempdir");
         fs::create_dir(project.path().join(".git")).expect("git dir");
         fs::create_dir_all(project.path().join(".mindplace/log")).expect("log dir");
         let settings = Settings {
-            project: project.path().to_path_buf(),
-            eval_root: Some(project.path().join("eval-data")),
+            home: data.path().join("home"),
+            import: Some(project.path().to_path_buf()),
+            eval_root: None,
             daemon,
             ui,
         };
@@ -897,8 +905,14 @@ mod tests {
             .expect("address");
         assert!(is_healthy(address));
         assert!(serves_ui(address));
+        // The project of an older setup is on the list, and its path is not told to anyone.
+        let (status, listed) = http_get(address, "/v1/workspace/projects").expect("projects");
+        assert_eq!(status, 200);
+        // Its log is empty, so it still has to be initialized.
+        assert!(listed.contains(r#""state":"registered""#), "{listed}");
+        assert!(settings.home.join("projects.json").is_file());
 
-        // A second start for the same project attaches and does not own the daemon.
+        // A second start for the same data folder attaches and does not own the daemon.
         let mut second = start(&settings).expect("attaches");
         assert!(!second.owned());
         assert_eq!(second.origin(), running.origin());

@@ -4,12 +4,23 @@ import type { Translator } from "../i18n.ts";
 import { tag } from "../kit/primitives.ts";
 import type { TaskItem, TaskStatus } from "../types.ts";
 
+/** The main tabs, in the order they are shown. */
+export const TABS = ["home", "projects", "sessions", "inbox", "connections", "ledger", "settings"] as const;
+export type TabName = (typeof TABS)[number];
+
 /** Where the person can go from a screen. Each call may name the element that asked, so focus
  * can come back to it. */
 export interface Nav {
   openProject(id: string, from?: string): void;
   openTask(key: string, from?: string): void;
   openRules(project: string, from?: string): void;
+  /** The terminal of one session. */
+  openSession(id: string, from?: string): void;
+  /** The initialization of a project that has no store yet. */
+  openInit(id: string, from?: string): void;
+  /** The session list, with a new session for `project` already started on the form. */
+  newSession(project: string, from?: string): void;
+  openTab(tab: TabName, from?: string): void;
   /** Goes back one step (the breadcrumb and the Back button both end here). */
   back(): void;
 }
@@ -19,6 +30,10 @@ export interface Env {
   readonly i18n: Translator;
   readonly now: number;
   readonly nav: Nav;
+  /** The element that has keyboard focus, if it is one of ours. */
+  active(): DomNode | null;
+  /** A screen with its own data has drawn it: the app may now move the focus there. */
+  drawn(): void;
   /** Names a project for display; falls back to its id. */
   projectName(id: string): string;
   /** The host-supplied operator credential (see `MountOptions.credential`); absent when typed. */

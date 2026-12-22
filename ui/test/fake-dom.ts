@@ -7,6 +7,10 @@ export class FakeNode implements DomNode {
   readonly tagName: string;
   readonly attributes: Record<string, string> = {};
   children: (FakeNode | string)[] = [];
+  scrollTop?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
+  private parent: FakeNode | null = null;
   private readonly listeners: Record<string, Listener[]> = {};
   private readonly doc: FakeDocument;
 
@@ -28,6 +32,7 @@ export class FakeNode implements DomNode {
   }
 
   set textContent(value: string | null) {
+    for (const child of [...this.children]) if (child instanceof FakeNode) child.remove_();
     this.children = value === null ? [] : [value];
   }
 
@@ -41,13 +46,27 @@ export class FakeNode implements DomNode {
 
   append(...nodes: unknown[]): void {
     for (const node of nodes) {
+      // As in a browser, a node lives in one place: appending it takes it from the old one.
+      if (node instanceof FakeNode) {
+        node.remove_();
+        node.parent = this;
+      }
       this.children.push(node as FakeNode | string);
     }
+  }
+
+  /** Takes the node out of its parent. What leaves the page loses how far it was scrolled. */
+  private remove_(): void {
+    if (this.parent === null) return;
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+    for (const part of this.all()) if (part.scrollTop !== undefined) part.scrollTop = 0;
   }
 
   replaceChildren(...nodes: unknown[]): void {
     const active = this.doc.activeElement;
     if (active && active !== this && this.contains(active)) this.doc.activeElement = null;
+    for (const child of [...this.children]) if (child instanceof FakeNode) child.remove_();
     this.children = [];
     this.append(...nodes);
   }
@@ -110,6 +129,11 @@ export class FakeNode implements DomNode {
 
   findAll(test: (node: FakeNode) => boolean): FakeNode[] {
     return this.all().filter(test);
+  }
+
+  querySelectorAll(selector: string): FakeNode[] {
+    const name = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    return name === undefined ? [] : this.findAll((node) => node.attributes[name] !== undefined);
   }
 
   querySelector(selector: string): FakeNode | null {

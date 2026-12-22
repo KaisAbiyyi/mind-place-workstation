@@ -104,6 +104,12 @@ pub struct Entry {
     pub usage: Usage,
     pub estimated_cost_usd: Option<f64>,
     pub review: ReviewMetrics,
+    /// What the agent could do without asking (`ask` … `full`), when MPW chose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `worktree` or `project`: where the agent worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 pub struct Store(Connection);

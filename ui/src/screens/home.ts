@@ -2,6 +2,7 @@ import type { DomNode } from "../dom.ts";
 import { codeOf, formatDuration, projectOf, statusLabel } from "../format.ts";
 import { banner, emptyState, listCard, listRow, tag } from "../kit/primitives.ts";
 import type { HomeView, NeedsYouItem, ProjectSummary, TaskItem } from "../types.ts";
+import { providerName } from "./agents.ts";
 import { fid, statusTag, type Env, warningTags } from "./common.ts";
 
 function section(env: Env, id: string, title: string, ...body: (DomNode | null)[]): DomNode {
@@ -14,18 +15,32 @@ function section(env: Env, id: string, title: string, ...body: (DomNode | null)[
   );
 }
 
-function needsRow(env: Env, item: NeedsYouItem): DomNode {
+export function needsRow(env: Env, item: NeedsYouItem): DomNode {
   const { i18n, now } = env;
-  const project = env.projectName(projectOf(item.task));
+  const waiting = i18n.t("time.waiting", { age: formatDuration(i18n, now - item.since_ms) });
+  const session = item.session;
+  if (item.kind === "session_waiting" && session !== undefined) {
+    return listRow(env.dom, {
+      title: i18n.t("needs.session"),
+      meta: [item.task === null ? null : codeOf(item.task), item.title, item.by === null ? null : providerName(env, item.by), waiting]
+        .filter((part): part is string => part !== null)
+        .join(" · "),
+      tags: [tag(env.dom, i18n.t("kind.session_waiting"), "warn")],
+      onClick: () => env.nav.openSession(session, `needs:${session}`),
+      attrs: { "data-kind": item.kind, "data-session": session, ...fid(`needs:${session}`) },
+    });
+  }
+  const task = item.task ?? "";
+  const project = env.projectName(projectOf(task));
   // Red checks and a lost lease carry no text of their own: say what happened.
   const said =
     item.kind === "ci_red" ? i18n.t("needs.ci") : item.kind === "lease_expired" ? i18n.t("needs.lease") : null;
   const meta = [
     said,
-    codeOf(item.task),
+    codeOf(task),
     project,
     item.by,
-    i18n.t("time.waiting", { age: formatDuration(i18n, now - item.since_ms) }),
+    waiting,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -33,13 +48,13 @@ function needsRow(env: Env, item: NeedsYouItem): DomNode {
     title: item.text === "" ? item.title : item.text,
     meta,
     tags: [tag(env.dom, i18n.t(`kind.${item.kind}`), "warn")],
-    onClick: () => env.nav.openTask(item.task, `needs:${item.task}:${item.kind}`),
-    attrs: { "data-kind": item.kind, "data-task": item.task, ...fid(`needs:${item.task}:${item.kind}`) },
+    onClick: () => env.nav.openTask(task, `needs:${task}:${item.kind}`),
+    attrs: { "data-kind": item.kind, "data-task": task, ...fid(`needs:${task}:${item.kind}`) },
   });
 }
 
 /** Whether phone notifications are on, as one quiet line (a warning when set up wrongly). */
-function notifyStatus(env: Env, home: HomeView): DomNode | null {
+export function notifyStatus(env: Env, home: HomeView): DomNode | null {
   const status = home.notifications;
   if (status === undefined) {
     return null;

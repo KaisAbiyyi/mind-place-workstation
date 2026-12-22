@@ -13,7 +13,13 @@ if (target === null) {
 const invoke = window.__TAURI__?.core?.invoke;
 const credential = typeof invoke === "function" ? async () => String(await invoke("operator_credential")) : undefined;
 
+// A folder is chosen with the system's own dialog, and only the app can move its data.
+const desktop = typeof invoke === "function"
+  ? { pickFolder: () => invoke("pick_project_folder"), changeHome: () => invoke("change_home") }
+  : undefined;
+
 mount(target, createHttpDaemonClient(window.location.origin), {
   embedded: false,
   ...(credential === undefined ? {} : { credential }),
+  ...(desktop === undefined ? {} : { desktop }),
 });

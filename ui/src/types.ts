@@ -6,6 +6,8 @@
  * The view types mirror the JSON of the daemon's read API (`/v1/...`).
  */
 
+import type { WorkspaceClient } from "./workspace-types.ts";
+
 export interface DaemonHealth {
   readonly status: string;
   readonly mode: string;
@@ -63,11 +65,17 @@ export type NeedsYouKind =
   | "blocked"
   | "changes_requested"
   | "ci_red"
-  | "lease_expired";
+  | "lease_expired"
+  /** A session the owner started waits for an answer in its terminal (`MPW-WP25`). */
+  | "session_waiting";
 
 export interface NeedsYouItem {
   readonly kind: NeedsYouKind;
-  readonly task: string;
+  /** The task it is about; a waiting session may have none. */
+  readonly task: string | null;
+  /** `session_waiting` only: the session and the registry id of its project. */
+  readonly session?: string;
+  readonly project?: string;
   readonly title: string;
   readonly text: string;
   readonly by: string | null;
@@ -113,6 +121,11 @@ export interface ChainEntry {
   readonly scope: "project" | "task";
   readonly task: string | null;
   readonly title: string;
+  /** The rule as written, and how this version came to be. Absent from an older daemon. */
+  readonly body?: string | null;
+  readonly reason?: string | null;
+  readonly author?: string | null;
+  readonly source?: string | null;
   readonly rev: number;
   readonly change: "amend" | "editorial" | "retract" | null;
   readonly retired: boolean;
@@ -264,6 +277,8 @@ export interface OperatorClient {
   readonly chat?: ProjectChatClient;
   /** The evaluation operator API (`/v1/operator/eval/*`, `MPW-WP22`). */
   readonly eval?: EvalClient;
+  /** Projects, agents, sessions, rules and connections of the whole workstation (`MPW-WP25`). */
+  readonly workspace?: WorkspaceClient;
   task(token: string, key: string): Promise<OperatorTask>;
   pace(token: string): Promise<readonly PaceWarning[]>;
   dispatch(token: string, request: TaskDispatch): Promise<{ readonly dispatch: string; readonly prompt: string | null; readonly pace_warnings: readonly PaceWarning[] }>;
@@ -314,6 +329,14 @@ export interface MountHandle {
   setLocale(locale: Locale): void;
 }
 
+/** The native side of the desktop app (`app/src-tauri`). Each answer is `null` when cancelled. */
+export interface DesktopHost {
+  /** Asks for a project folder with the system's own dialog. */
+  pickFolder(): Promise<string | null>;
+  /** Asks for a new place for MPW's own data and restarts the daemon there. */
+  changeHome?(): Promise<string | null>;
+}
+
 export interface MountOptions {
   /** Current time in Unix milliseconds. Defaults to `Date.now`. */
   readonly now?: () => number;
@@ -334,6 +357,10 @@ export interface MountOptions {
    * shown, stored or put in an address. Without it each operator screen asks for the token.
    */
   readonly credential?: () => Promise<string>;
+  /** What only the desktop app can do. A plain browser has none of it and types paths instead. */
+  readonly desktop?: DesktopHost;
+  /** How often open lists of sessions and agents look again, in milliseconds. Default 2500. */
+  readonly workspacePollMs?: number;
   /** Replaces single messages by key, per locale, so a host can supply its own wording. */
   readonly messages?: Readonly<Partial<Record<Locale, Readonly<Record<string, string>>>>>;
 }
