@@ -908,7 +908,8 @@ mod tests {
         // The project of an older setup is on the list, and its path is not told to anyone.
         let (status, listed) = http_get(address, "/v1/workspace/projects").expect("projects");
         assert_eq!(status, 200);
-        assert!(listed.contains(r#""state":"ready""#), "{listed}");
+        // Its log is empty, so it still has to be initialized.
+        assert!(listed.contains(r#""state":"registered""#), "{listed}");
         assert!(settings.home.join("projects.json").is_file());
 
         // A second start for the same data folder attaches and does not own the daemon.
