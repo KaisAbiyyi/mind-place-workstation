@@ -106,7 +106,10 @@ export interface InitSurvey {
 export interface InitPlan {
   readonly valid: boolean;
   readonly gitignore: string | null;
+  /** Paths left out of the first commit; a folder ends in `/`. */
   readonly exclude: readonly string[];
+  /** Entries the agent proposed that match nothing in the folder. */
+  readonly exclude_unmatched: readonly string[];
   readonly rules: readonly (RuleDraft & { readonly problem: string | null })[];
   readonly problems: readonly { readonly title: string; readonly message: string }[];
 }

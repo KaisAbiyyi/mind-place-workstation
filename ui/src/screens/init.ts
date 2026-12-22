@@ -48,6 +48,12 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
   let drafts: Draft[] = [];
   let planSeen = "";
   let exclude: readonly string[] = [];
+  let unmatched: readonly string[] = [];
+  /** What MPW last put in the .gitignore field, and whether the owner has made it their own. */
+  let filled = "";
+  let edited = false;
+  /** The plan's .gitignore while the owner's own text is kept in the field. */
+  let offered: string | null = null;
   let finished = false;
   const ignore = textArea(env, "init-gitignore", "", 10);
   const provider = selectInput(env, "init-provider");
@@ -55,9 +61,12 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
   const email = textInput(env, "init-email", "", { type: "email" });
 
   async function look(token: string, gitignore?: string): Promise<InitSurvey> {
+    const before = ignore.value;
     survey = await api.survey(token, id, gitignore);
-    if (survey.gitignore !== null) {
+    // What was typed while the answer was on its way stays.
+    if (survey.gitignore !== null && ignore.value === before) {
       ignore.value = survey.gitignore;
+      filled = survey.gitignore;
     }
     return survey;
   }
@@ -99,6 +108,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       return;
     }
     exclude = plan.exclude;
+    unmatched = plan.exclude_unmatched;
     drafts = plan.rules.map((rule, index) => ({
       title: textInput(env, `draft-title:${index}`, rule.title),
       body: textArea(env, `draft-body:${index}`, rule.body),
@@ -106,8 +116,14 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       source: rule.source,
       problem: rule.problem,
     }));
+    offered = null;
     if (plan.gitignore !== null && survey?.new_repository === true) {
-      await look(token, plan.gitignore);
+      edited ||= ignore.value !== filled;
+      if (!edited) {
+        await look(token, plan.gitignore);
+      } else if (plan.gitignore.trim() !== ignore.value.trim()) {
+        offered = plan.gitignore;
+      }
     }
   }
 
@@ -145,6 +161,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       { title: t("init.survey.title"), titleId: "mpw-init-survey", subtitle: t("init.survey.lead") },
       h("dl", { class: "mpw-facts" }, ...facts.flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])),
       now.inside_repository ? h("p", { class: "mpw-meta" }, t("init.inside")) : null,
+      now.truncated ? banner(env.dom, { tone: "warn", title: t("init.truncated"), message: t("init.truncated.body") }) : null,
       now.store_problem === null ? null : h("p", { class: "mpw-error", attrs: { role: "alert" } }, now.store_problem),
       now.rule_files.length === 0
         ? h("p", { class: "mpw-meta" }, t("init.ruleFiles.none"))
@@ -248,9 +265,29 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
     );
   }
 
+  function planIgnore(text: string, ui: Panel): DomNode {
+    const proposed = textArea(env, "init-gitignore-plan", text, 6);
+    proposed.setAttribute("readonly", "");
+    return h(
+      "div",
+      { class: "mpw-stack", attrs: { "data-plan-ignore": "true" } },
+      h("p", { class: "mpw-meta", attrs: { role: "status" } }, t("init.gitignore.kept")),
+      field(env, t("init.gitignore.plan"), proposed),
+      h("div", { class: "mpw-row-tags" }, ui.button("init-use-plan-ignore", {
+        label: t("init.gitignore.plan.use"),
+        onClick: () =>
+          ui.act(async (token) => {
+            await look(token, text);
+            edited = false;
+            offered = null;
+          }),
+      })),
+    );
+  }
+
   function review(now: InitSurvey, ui: Panel): DomNode {
-    const gone = new Set(exclude);
-    const files = now.commit_files.filter((file) => !gone.has(file));
+    const files = now.commit_files.filter((file) =>
+      file === ".gitignore" || !exclude.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry)));
     const total = now.new_repository ? now.commit_total - (now.commit_files.length - files.length) : now.commit_total;
     return card(
       env.dom,
@@ -263,8 +300,12 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
             h("div", { class: "mpw-row-tags" }, ui.button("init-recount", {
               label: t("init.recount"),
               variant: "ghost",
-              onClick: () => ui.act(async (token) => void (await look(token, ignore.value))),
+              onClick: () => {
+                edited ||= ignore.value !== filled;
+                ui.act(async (token) => void (await look(token, ignore.value)));
+              },
             })),
+            offered === null ? null : planIgnore(offered, ui),
           )
         : null,
       h(
@@ -277,6 +318,9 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       exclude.length === 0 || !now.new_repository
         ? null
         : h("p", { class: "mpw-meta" }, t("init.commit.excluded", { files: exclude.join(", ") })),
+      unmatched.length === 0 || !now.new_repository
+        ? null
+        : h("p", { class: "mpw-error", attrs: { "data-unmatched": "true" } }, t("init.commit.unmatched", { entries: unmatched.join(", ") })),
       now.store ? null : h("p", { class: "mpw-meta" }, t("init.commit.store")),
       h("p", { class: "mpw-meta" }, t("init.commit.message", { message: now.commit_message })),
       now.git === "dirty" ? h("p", { class: "mpw-meta", attrs: { "data-dirty": "true" } }, t("init.commit.dirty", { count: now.changes })) : null,

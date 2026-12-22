@@ -1,4 +1,4 @@
-import type { Child, DomNode } from "../dom.ts";
+import { replaceKeepingScroll, type Child, type DomNode } from "../dom.ts";
 import { banner, button, type ButtonOptions } from "../kit/primitives.ts";
 import { fid, type Env } from "./common.ts";
 
@@ -228,7 +228,7 @@ export function panel<T>(env: Env, gate: Gate, options: PanelOptions<T>): Panel 
         parts.push(h("p", { class: "mpw-loading", attrs: { role: "status" } }, t("state.loading")));
       }
     }
-    body.replaceChildren(...parts.filter((part) => part !== null && part !== undefined && part !== false));
+    replaceKeepingScroll(body, ...parts.filter((part) => part !== null && part !== undefined && part !== false));
     if (id !== null && active !== null) {
       if (node.contains?.(active) === true) {
         active.focus();

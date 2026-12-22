@@ -64,7 +64,7 @@ export function terminalView(env: Env, io: TerminalIo, options: TerminalOptions)
   const probe = h("span", { class: "mpw-term__probe", attrs: { "aria-hidden": "true" } }, "MMMMMMMMMM");
   const history = h("div", { class: "mpw-term__history" });
   const grid = h("div", { class: "mpw-term__grid" });
-  const scroller = h("div", { class: "mpw-term__scroll" }, history, grid);
+  const scroller = h("div", { class: "mpw-term__scroll", attrs: { "data-keep-scroll": "true" } }, history, grid);
   const input = Object.assign(
     h("textarea", {
       class: "mpw-term__input",

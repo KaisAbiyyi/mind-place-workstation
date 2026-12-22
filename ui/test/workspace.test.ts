@@ -40,7 +40,7 @@ const survey: InitSurvey = {
 };
 const source = { path: "AGENTS.md", sha256: "aa", start_line: 2, end_line: 3 };
 const plan: InitPlan = {
-  valid: true, gitignore: "dist/\n", exclude: ["catatan.txt"], problems: [],
+  valid: true, gitignore: "dist/\n", exclude: ["catatan.txt"], exclude_unmatched: [], problems: [],
   rules: [
     { title: "Uji dulu", body: "Jalankan tes.", source, problem: null },
     { title: "Bahasa", body: "Tulis dalam bahasa Indonesia.", source, problem: null },
@@ -254,6 +254,37 @@ test("logout asks first, and a system login asks for an explicit yes", async (co
   assert.deepEqual(view.of("logout"), [[TOKEN, { provider: "agy", confirm_system: true }]]);
 });
 
+test("leaving while a login is still being opened closes its terminal", async (context) => {
+  const fake = fakeWorkspace();
+  let arrive = (): void => undefined;
+  fake.api.login = () => new Promise((resolve) => {
+    arrive = () => resolve({ id: "01LATE" });
+  });
+  const view = await open(context, fake);
+  view.root.byFid("login:claude").click();
+  await settle();
+  await view.press("tab:ledger");
+  arrive();
+  await settle(10);
+  assert.deepEqual(view.of("close"), [[TOKEN, "01LATE"]]);
+});
+
+test("a redraw leaves the terminal scrolled where it was", async (context) => {
+  const view = await open(context, fakeWorkspace({ projects: [ready], sessions: [session()] }));
+  await view.press("tab:sessions");
+  await view.press("session:01SESSION");
+  const scroller = view.root.byClass("mpw-term__scroll")[0]!;
+  const redrawn = async (top: number, status: "working" | "waiting") => {
+    Object.assign(scroller, { scrollTop: top, scrollHeight: 500, clientHeight: 100 });
+    view.world.sessions = [session({ status })];
+    await view.later();
+    assert.equal(view.root.byClass("mpw-term__scroll")[0], scroller);
+    return scroller.scrollTop;
+  };
+  assert.equal(await redrawn(120, "waiting"), 120, "reading earlier output");
+  assert.equal(await redrawn(400, "working"), 500, "following the end");
+});
+
 // ------------------------------------------------------------ projects and initialization
 
 test("a folder is added with the app's picker, shows as not initialized, and can leave the list", async (context) => {
@@ -310,6 +341,42 @@ test("initialization: survey, a plan in the agent's terminal, one rule edited, o
   }]]);
   await view.later();
   assert.match(view.root.text(), /Proyek siap/);
+});
+
+test("what the owner typed in .gitignore stays when the plan arrives, with the plan's beside it", async (context) => {
+  const fake = fakeWorkspace({ projects: [folder] });
+  const view = await open(context, fake);
+  await view.press("tab:projects");
+  await view.press(`init:${folder.id}`);
+  view.fill("init-gitignore", "rahasia/\n");
+  fake.world.plan = plan;
+  await view.later();
+  const field = () => view.root.byFid("init-gitignore") as unknown as { value: string };
+  assert.equal(field().value, "rahasia/\n");
+  assert.equal((view.root.byFid("init-gitignore-plan") as unknown as { value: string }).value, "dist/\n");
+  await view.press("init-use-plan-ignore");
+  assert.equal(field().value, "dist/\n");
+  assert.equal(view.root.byAttr("data-plan-ignore", "true").length, 0);
+});
+
+test("a cut scan and plan entries that match nothing are said; a folder left out takes its files", async (context) => {
+  const fake = fakeWorkspace({
+    projects: [folder],
+    plan: { ...plan, exclude: ["pribadi/"], exclude_unmatched: ["*.log"] },
+  });
+  const look = fake.api.survey;
+  fake.api.survey = async (token, id, gitignore) => ({
+    ...(await look(token, id, gitignore)), truncated: true,
+    commit_files: [".gitignore", "pribadi/a.txt", "pribadi/b.txt", "tetap.txt"], commit_total: 4,
+  });
+  const view = await open(context, fake);
+  await view.press("tab:projects");
+  await view.press(`init:${folder.id}`);
+  assert.match(view.root.text(), /Folder terlalu besar/);
+  assert.match(view.root.byAttr("data-unmatched", "true")[0]!.text(), /\*\.log/);
+  const commit = view.root.byAttr("data-commit", "true")[0]!.text();
+  assert.ok(commit.includes("2 file masuk commit") && commit.includes("tetap.txt"), commit);
+  assert.ok(!commit.includes("pribadi"), commit);
 });
 
 test("an existing repository: the owner's changes are named, and a missing author is asked for", async (context) => {

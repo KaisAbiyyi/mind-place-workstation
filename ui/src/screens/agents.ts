@@ -60,6 +60,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
   let terminal: { provider: AgentProvider; id: string; view: TerminalView; live: boolean } | undefined;
   let asking: AgentProvider | null = null;
   let confirmSystem = false;
+  let gone = false;
 
   function open(provider: AgentProvider, id: string): void {
     terminal?.view.destroy();
@@ -83,6 +84,15 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
       },
     );
     terminal = { provider, id, view, live: true };
+  }
+
+  /** Shows the terminal that was asked for, or closes it when nobody is there to use it. */
+  async function show(token: string, provider: AgentProvider, id: string): Promise<void> {
+    if (gone) {
+      await api.close(token, id);
+      return;
+    }
+    open(provider, id);
   }
 
   function closeTerminal(): void {
@@ -143,7 +153,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
               const started = await api.logout(token, { provider: agent.provider, ...(system ? { confirm_system: true } : {}) });
               asking = null;
               confirmSystem = false;
-              open(agent.provider, started.id);
+              await show(token, agent.provider, started.id);
             }),
         }),
         ui.button(`logout-no:${agent.provider}`, {
@@ -195,7 +205,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
           onClick: () =>
             ui.act(async (token) => {
               const started = await api.login(token, { provider: agent.provider });
-              open(agent.provider, started.id);
+              await show(token, agent.provider, started.id);
             }),
         }),
         agent.state === "ready" && !options.setup
@@ -249,6 +259,7 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
   return {
     ...self,
     destroy(): void {
+      gone = true;
       if (terminal !== undefined) {
         const { id, live, view } = terminal;
         view.destroy();

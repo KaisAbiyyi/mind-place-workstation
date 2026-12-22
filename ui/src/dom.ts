@@ -53,6 +53,25 @@ export interface DomDocument {
 }
 
 /**
+ * `replaceChildren` that leaves what stays on the page scrolled where it was. A browser sets an
+ * element that is taken out and put back to its top; `data-keep-scroll` marks those that must
+ * not move, and one that was at its end stays there.
+ */
+export function replaceKeepingScroll(parent: DomNode, ...nodes: unknown[]): void {
+  const kept = Array.from(parent.querySelectorAll?.("[data-keep-scroll]") ?? [], (node) => ({
+    node,
+    top: node.scrollTop ?? 0,
+    atEnd: (node.scrollHeight ?? 0) - (node.scrollTop ?? 0) - (node.clientHeight ?? 0) < 24,
+  }));
+  parent.replaceChildren(...nodes);
+  for (const { node, top, atEnd } of kept) {
+    if (parent.contains?.(node) === true && node.scrollHeight !== undefined) {
+      node.scrollTop = atEnd ? node.scrollHeight : top;
+    }
+  }
+}
+
+/**
  * Minimal DOM element surface needed by `mount(el, client)`.
  * Compatible with standard browser `HTMLElement` and lightweight test hosts.
  */

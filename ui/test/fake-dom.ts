@@ -7,6 +7,9 @@ export class FakeNode implements DomNode {
   readonly tagName: string;
   readonly attributes: Record<string, string> = {};
   children: (FakeNode | string)[] = [];
+  scrollTop?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
   private readonly listeners: Record<string, Listener[]> = {};
   private readonly doc: FakeDocument;
 
@@ -49,6 +52,12 @@ export class FakeNode implements DomNode {
     const active = this.doc.activeElement;
     if (active && active !== this && this.contains(active)) this.doc.activeElement = null;
     this.children = [];
+    // As in a browser, what is put back starts at its top again.
+    for (const node of nodes) {
+      if (node instanceof FakeNode) {
+        for (const part of node.all()) if (part.scrollTop !== undefined) part.scrollTop = 0;
+      }
+    }
     this.append(...nodes);
   }
 
@@ -110,6 +119,11 @@ export class FakeNode implements DomNode {
 
   findAll(test: (node: FakeNode) => boolean): FakeNode[] {
     return this.all().filter(test);
+  }
+
+  querySelectorAll(selector: string): FakeNode[] {
+    const name = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    return name === undefined ? [] : this.findAll((node) => node.attributes[name] !== undefined);
   }
 
   querySelector(selector: string): FakeNode | null {
