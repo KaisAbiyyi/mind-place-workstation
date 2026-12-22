@@ -1,8 +1,8 @@
 import type { Child, DomNode } from "../dom.ts";
 import { banner, card, tag } from "../kit/primitives.ts";
 import { terminalView, type TerminalView } from "../terminal/view.ts";
-import type { AgentProvider, AgentStatus, InitPlan, InitSurvey, WorkspaceClient, WorkspaceProject, WorkspaceSession } from "../workspace-types.ts";
-import { providerName } from "./agents.ts";
+import type { AgentStatus, InitPlan, InitSurvey, WorkspaceClient, WorkspaceProject, WorkspaceSession } from "../workspace-types.ts";
+import { accountChoices, startingAccount, usableAccounts } from "./agents.ts";
 import { heading, type Env } from "./common.ts";
 import { checkbox, field, panel, selectInput, textArea, textInput, type Control, type Gate, type Panel } from "./panel.ts";
 
@@ -56,7 +56,7 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
   let offered: string | null = null;
   let finished = false;
   const ignore = textArea(env, "init-gitignore", "", 10);
-  const provider = selectInput(env, "init-provider");
+  const account = selectInput(env, "init-account", () => self.redraw());
   const name = textInput(env, "init-name");
   const email = textInput(env, "init-email", "", { type: "email" });
 
@@ -183,8 +183,10 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
   }
 
   function planning(data: Loaded, ui: Panel): DomNode {
-    const ready = data.agents.filter((agent) => agent.state === "ready");
-    provider.choices(ready.map((agent) => ({ value: agent.provider, label: providerName(env, agent.provider) })));
+    const ready = usableAccounts(data.agents).filter((agent) => agent.state === "ready");
+    const wanted = account.value !== "" ? account.value : startingAccount(data.agents, data.project?.last_profile);
+    account.choices(accountChoices(env, data.agents, wanted), wanted);
+    const chosen = ready.find((agent) => agent.id === account.value);
     const live = terminal?.live === true;
     const body: Child[] = [];
     if (terminal !== undefined) {
@@ -214,16 +216,18 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       );
     } else {
       body.push(
-        field(env, t("session.provider"), provider),
+        field(env, t("session.account"), account),
         h(
           "div",
           { class: "mpw-row-tags" },
           ui.button("init-plan", {
             label: t(data.plan === null ? "init.plan.start" : "init.plan.again"),
             variant: data.plan === null ? "primary" : "secondary",
+            disabled: chosen === undefined,
             onClick: () =>
               ui.act(async (token) => {
-                const started = await api.startPlan(token, { id, provider: provider.value as AgentProvider });
+                if (chosen === undefined) return;
+                const started = await api.startPlan(token, { id, provider: chosen.provider, profile: chosen.id });
                 attach(started.id);
               }),
           }),

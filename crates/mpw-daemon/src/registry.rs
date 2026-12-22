@@ -38,6 +38,9 @@ pub struct Entry {
     /// Steps that ran before an initialization failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
+    /// Id of the account a session or plan of this project ran as last (`MPW-WP26`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_profile: Option<String>,
 }
 
 #[derive(Debug)]
@@ -187,12 +190,27 @@ impl Registry {
             added_at_ms: now_ms,
             error: None,
             steps: Vec::new(),
+            last_profile: None,
         };
         let mut next = entries.clone();
         next.push(entry.clone());
         self.save(&next)?;
         *entries = next;
         Ok(entry)
+    }
+
+    pub(crate) fn set_last_profile(&self, id: &str, profile: &str) -> Result<()> {
+        let mut entries = self.lock()?;
+        let mut next = entries.clone();
+        let Some(entry) = next.iter_mut().find(|entry| entry.id == id) else {
+            return Ok(());
+        };
+        if entry.last_profile.as_deref() != Some(profile) {
+            entry.last_profile = Some(profile.to_owned());
+            self.save(&next)?;
+            *entries = next;
+        }
+        Ok(())
     }
 
     /// Takes the entry off the list. The folder is left as it is.

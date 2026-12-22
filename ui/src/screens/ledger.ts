@@ -5,7 +5,7 @@ import { modeName, providerName } from "./agents.ts";
 import { heading, type Env } from "./common.ts";
 import { field, panel, selectInput, type Gate, type Panel } from "./panel.ts";
 
-const COLUMNS = ["started", "project", "provider", "task", "mode", "duration", "tokens", "cost"] as const;
+const COLUMNS = ["started", "project", "provider", "account", "task", "mode", "duration", "tokens", "cost"] as const;
 
 /** What ran, with which mode, for how long and at what cost. Read only. */
 export function ledgerScreen(env: Env, gate: Gate, api: WorkspaceClient, pollMs: number): Panel {
@@ -20,6 +20,7 @@ export function ledgerScreen(env: Env, gate: Gate, api: WorkspaceClient, pollMs:
       formatAge(env.i18n, entry.started_at_ms, env.now),
       entry.project_name,
       providerName(env, entry.provider),
+      entry.profile?.label ?? (entry.provider === "claude" || entry.provider === "agy" ? t("ledger.account.unknown") : "—"),
       entry.free ? t("ledger.free") : codeOf(entry.task),
       modeName(env, entry.mode),
       entry.running ? t("ledger.running") : entry.duration_ms === null ? "—" : formatDuration(env.i18n, entry.duration_ms),
@@ -31,15 +32,23 @@ export function ledgerScreen(env: Env, gate: Gate, api: WorkspaceClient, pollMs:
   const self: Panel = panel(env, gate, {
     pollMs,
     head: () => [heading(env, "h2", "mpw-ledger-title", t("nav.ledger"), "ui2-h2"), h("p", { class: "mpw-meta" }, t("ledger.lead"))],
-    load: (token) => api.ledger(token),
+    load: async (token) => {
+      const [view, agents] = await Promise.all([api.ledger(token), api.agents(token)]);
+      // The pace is counted per source, so several Claude accounts share one number.
+      const pooled = agents.filter((agent) => agent.provider === "claude" && agent.enabled).length > 1;
+      return { ...view, pooled };
+    },
     draw: (view) => {
       const pace = view.pace.map((item) =>
         banner(env.dom, {
           tone: item.level === "red" ? "danger" : "warn",
           title: t(`ledger.pace.${item.level}`, { project: item.project_name }),
-          message: t("action.pace", {
-            source: item.source, burn: number(item.pace.daily_burn), safe: number(item.pace.safe_daily_pace ?? 0),
-          }),
+          message: [
+            t("action.pace", {
+              source: item.source, burn: number(item.pace.daily_burn), safe: number(item.pace.safe_daily_pace ?? 0),
+            }),
+            ...(view.pooled && item.source.startsWith("claude") ? [t("ledger.pace.pooled")] : []),
+          ].join(" "),
         }));
       if (view.entries.length === 0) {
         return [...pace, emptyState(env.dom, { title: t("ledger.empty.title"), body: t("ledger.empty.body") })];

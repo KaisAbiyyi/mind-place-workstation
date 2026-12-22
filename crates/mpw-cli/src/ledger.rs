@@ -190,6 +190,7 @@ fn ingest(root: &Path, db: &Store, args: &mut Args, source: Option<String>) -> R
         estimated_cost_usd,
         mode: previous.as_ref().and_then(|row| row.mode.clone()),
         place: previous.as_ref().and_then(|row| row.place.clone()),
+        profile: previous.as_ref().and_then(|row| row.profile.clone()),
         review: review
             .or_else(|| previous.map(|row| row.review))
             .unwrap_or_default(),

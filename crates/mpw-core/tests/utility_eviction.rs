@@ -95,6 +95,7 @@ fn ledger_entry(
         },
         mode: None,
         place: None,
+        profile: None,
     }
 }
 

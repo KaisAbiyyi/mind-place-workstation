@@ -6,6 +6,7 @@
 
 use crate::agents::AgentProvider;
 use crate::home::Home;
+use crate::profiles;
 use crate::pty::{self, PtyHandle, PtySizeSpec, SpawnedPty};
 use crate::runner::{self, validate_provider_session_id, CommandSpec, FreeLaunch, PermissionMode};
 use crate::runtime::{encode, unavailable, valid_dispatch, HookEvent, HookRequest};
@@ -71,6 +72,9 @@ struct Session {
     /// Topic the ledger entry is filed under.
     topic: String,
     provider: AgentProvider,
+    /// Id of the account; absent on sessions from before there were profiles.
+    #[serde(default)]
+    profile: Option<String>,
     permission: PermissionMode,
     model: Option<String>,
     place: Place,
@@ -102,6 +106,7 @@ pub(crate) struct Start<'a> {
     pub root: &'a Path,
     pub topic: &'a str,
     pub provider: AgentProvider,
+    pub profile: &'a str,
     pub permission: PermissionMode,
     pub confirmed: bool,
     pub model: Option<&'a str>,
@@ -112,7 +117,7 @@ pub(crate) struct Start<'a> {
 }
 
 struct Login {
-    provider: AgentProvider,
+    profile: String,
     handle: Arc<PtyHandle>,
 }
 
@@ -268,6 +273,7 @@ impl Sessions {
                     "project": session.project,
                     "project_name": session.project_name,
                     "provider": session.provider,
+                    "profile": profiles::recorded(session.profile.as_deref(), session.provider),
                     "mode": session.permission,
                     "model": session.model,
                     "place": session.place,
@@ -306,6 +312,7 @@ impl Sessions {
             root: start.root.to_path_buf(),
             topic: start.topic.to_owned(),
             provider: start.provider,
+            profile: Some(start.profile.to_owned()),
             permission: start.permission,
             model: start.model.map(str::to_owned),
             place: start.place,
@@ -349,6 +356,7 @@ impl Sessions {
         }
         runner::build_free_command(&FreeLaunch {
             home: &self.home,
+            profile: &profiles::recorded(session.profile.as_deref(), session.provider),
             kind,
             executable: &program,
             project: &session.root,
@@ -470,9 +478,22 @@ impl Sessions {
                 review: ledger::ReviewMetrics::default(),
                 mode: Some(session.permission.as_str().into()),
                 place: Some(session.place.as_str().into()),
+                profile: Some(profiles::recorded(
+                    session.profile.as_deref(),
+                    session.provider,
+                )),
             },
             replace,
         )
+    }
+
+    /// The account a session was started with, and its provider.
+    pub(crate) fn account(&self, id: &str) -> Result<(AgentProvider, String)> {
+        let session = self.session(id)?;
+        Ok((
+            session.provider,
+            profiles::recorded(session.profile.as_deref(), session.provider),
+        ))
     }
 
     pub(crate) fn resume(
@@ -518,7 +539,7 @@ impl Sessions {
     /// ends and is never written down.
     pub(crate) fn login(
         self: &Arc<Self>,
-        provider: AgentProvider,
+        profile: &str,
         spec: &CommandSpec,
         size: PtySizeSpec,
         after: Ended,
@@ -528,7 +549,7 @@ impl Sessions {
         // page that was reloaded or closed and can no longer be reached from a screen.
         for old in logins
             .values()
-            .filter(|login| login.provider == provider && login.handle.is_alive())
+            .filter(|login| login.profile == profile && login.handle.is_alive())
         {
             old.handle.kill()?;
         }
@@ -537,7 +558,7 @@ impl Sessions {
         logins.insert(
             id.clone(),
             Login {
-                provider,
+                profile: profile.to_owned(),
                 handle: Arc::clone(&spawned.handle),
             },
         );

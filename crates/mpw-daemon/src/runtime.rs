@@ -1,7 +1,9 @@
 //! Managed dispatches, their local discovery file, interactive PTYs, and persisted session state.
 
-use crate::home::Home;
+use crate::agents::AgentProvider;
+use crate::home::{Home, DEFAULT_PROFILE};
 use crate::process::Identity;
+use crate::profiles;
 use crate::pty::{self, PtyHandle, PtySizeSpec};
 use crate::runner::{
     self, extract_provider_session_id, validate_provider_session_id, Launch, PermissionMode,
@@ -64,6 +66,9 @@ pub struct DispatchRequest {
     pub permission: Option<PermissionMode>,
     #[serde(default)]
     pub confirm_full_access: bool,
+    /// Id of the account to run as (`MPW-WP26`); without it the daemon picks by its rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -162,6 +167,18 @@ struct Session {
     checks: Vec<AcceptanceCheck>,
     #[serde(default)]
     permission: Option<PermissionMode>,
+    /// Id of the account, for runners that have accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+}
+
+/// The provider whose accounts a runner uses.
+pub(crate) fn account_provider(runner: RunnerKind) -> Option<AgentProvider> {
+    match runner {
+        RunnerKind::Claude => Some(AgentProvider::Claude),
+        RunnerKind::Agy => Some(AgentProvider::Agy),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -324,6 +341,9 @@ impl Runtime {
                     "dispatch": id,
                     "task": session.task,
                     "runner": session.runner,
+                    "profile": account_provider(session.runner).map(|provider| {
+                        profiles::recorded(session.profile.as_deref(), provider)
+                    }),
                     "mode": session.mode,
                     "permission": session.permission,
                     "started_at_ms": session.started_at_ms,
@@ -379,6 +399,18 @@ impl Runtime {
                 let _ = PtySizeSpec::validated(request.cols, request.rows)?;
             }
             None
+        };
+        // Chosen before anything is claimed, so a refusal leaves the task as it was.
+        let profile = match account_provider(request.runner) {
+            Some(provider) => Some(profiles::for_dispatch(
+                self.home()?,
+                provider,
+                request.profile.as_deref(),
+            )?),
+            None if request.profile.is_some() => {
+                return Err(MpwError::InvalidInput("this runner has no accounts".into()))
+            }
+            None => None,
         };
         let mut claims = ClaimStore::open_project(&self.project)?;
         self.reap_waiting(&mut claims)?;
@@ -504,6 +536,7 @@ impl Runtime {
                 owner: Some(request.owner.clone()),
                 checks: saved_checks,
                 permission: request.permission,
+                profile: profile.clone(),
             };
             self.record(id, session)?;
             let copy = if let Some(program) = program {
@@ -513,6 +546,7 @@ impl Runtime {
                     request.mode,
                     &Launch {
                         home: self.home()?,
+                        profile: profile.as_deref().unwrap_or(DEFAULT_PROFILE),
                         permission: request.permission,
                         project: &self.project,
                         worktree: &worktree,
@@ -568,6 +602,17 @@ impl Runtime {
             return Err(err.clone());
         }
         result
+    }
+
+    /// The account a task session was started with, when its runner has accounts.
+    pub(crate) fn account(&self, dispatch: &str) -> Result<Option<(AgentProvider, String)>> {
+        let session = self.session(dispatch)?;
+        Ok(account_provider(session.runner).map(|provider| {
+            (
+                provider,
+                profiles::recorded(session.profile.as_deref(), provider),
+            )
+        }))
     }
 
     pub(crate) fn resume(self: &Arc<Self>, request: ResumeRequest) -> Result<Value> {
@@ -671,6 +716,7 @@ impl Runtime {
                 mode,
                 &ResumeLaunch {
                     home: self.home()?,
+                    profile: prior.profile.as_deref().unwrap_or(DEFAULT_PROFILE),
                     permission: prior.permission,
                     project: &self.project,
                     worktree: &worktree,
@@ -1407,6 +1453,8 @@ impl Runtime {
                 },
                 mode: session.permission.map(|mode| mode.as_str().into()),
                 place: Some("worktree".into()),
+                profile: account_provider(session.runner)
+                    .map(|provider| profiles::recorded(session.profile.as_deref(), provider)),
             },
             false,
         )
@@ -1671,6 +1719,7 @@ mod tests {
                     owner: None,
                     checks: Vec::new(),
                     permission: None,
+                    profile: None,
                 },
             );
         }

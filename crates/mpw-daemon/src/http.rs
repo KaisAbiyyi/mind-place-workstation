@@ -653,9 +653,14 @@ fn operator(
             let by_project =
                 || target().and_then(|body| served.runtime(|work| work.project(&body.project)));
             match path {
-                "dispatch" => by_task().and_then(|runtime| {
-                    runtime.dispatch(decode::<DispatchRequest>(&request.body)?)
-                }),
+                "dispatch" => match served {
+                    Served::Workspace(workspace) => target()
+                        .and_then(|body| workspace.task_project(&body.task))
+                        .and_then(|open| workspace.dispatch(&open, decode(&request.body)?)),
+                    Served::Project { .. } => by_task().and_then(|runtime| {
+                        runtime.dispatch(decode::<DispatchRequest>(&request.body)?)
+                    }),
+                },
                 "input" => decode::<PtyInputRequest>(&request.body).and_then(|body| match served {
                     Served::Workspace(workspace) => workspace.input(body),
                     Served::Project { .. } => by_dispatch()?.pty_input(body),
@@ -666,8 +671,14 @@ fn operator(
                 "close" => {
                     by_dispatch().and_then(|runtime| runtime.pty_close(decode(&request.body)?))
                 }
-                "resume" => by_dispatch()
-                    .and_then(|runtime| runtime.resume(decode::<ResumeRequest>(&request.body)?)),
+                "resume" => match served {
+                    Served::Workspace(workspace) => target()
+                        .and_then(|body| workspace.by_dispatch(&body.dispatch))
+                        .and_then(|open| workspace.resume_task(&open, decode(&request.body)?)),
+                    Served::Project { .. } => by_dispatch().and_then(|runtime| {
+                        runtime.resume(decode::<ResumeRequest>(&request.body)?)
+                    }),
+                },
                 "done" => {
                     by_task().and_then(|runtime| runtime.operator_done(decode(&request.body)?))
                 }
@@ -787,15 +798,30 @@ fn mutate(served: &Served, request: &Request, stream: &mut RequestIo) -> std::io
             .map(|open| Arc::clone(&open.runtime)),
     };
     let body = &request.body;
+    // In a workspace the accounts decide what a dispatch or a resume may run as.
+    let workspace = match served {
+        Served::Workspace(workspace) => workspace
+            .by_token(token)
+            .ok()
+            .flatten()
+            .map(|open| (workspace, open)),
+        Served::Project { .. } => None,
+    };
     let result = match (runtime, request.path.as_str()) {
         (None, _) => Err(MpwError::ContractViolation(
             "invalid daemon owner credential".into(),
         )),
         (Some(runtime), "/v1/dispatch") => {
-            decode::<DispatchRequest>(body).and_then(|body| runtime.dispatch(body))
+            decode::<DispatchRequest>(body).and_then(|body| match &workspace {
+                Some((workspace, open)) => workspace.dispatch(open, body),
+                None => runtime.dispatch(body),
+            })
         }
         (Some(runtime), "/v1/resume") => {
-            decode::<ResumeRequest>(body).and_then(|body| runtime.resume(body))
+            decode::<ResumeRequest>(body).and_then(|body| match &workspace {
+                Some((workspace, open)) => workspace.resume_task(open, body),
+                None => runtime.resume(body),
+            })
         }
         (Some(runtime), "/v1/pty/input") => {
             decode::<PtyInputRequest>(body).and_then(|body| runtime.pty_input(body))

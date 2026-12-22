@@ -1,4 +1,4 @@
-use crate::home::{Home, DEFAULT_PROFILE};
+use crate::home::Home;
 use crate::orca::OrcaAdapter;
 use mpw_core::compiler::Target;
 use mpw_core::ledger::Provider;
@@ -155,13 +155,17 @@ pub(crate) fn credential_variables() -> Vec<OsString> {
         .collect()
 }
 
-/// Points an agent at its login folder in `MPW_HOME`. `agy` has no official way to keep its
+/// Points an agent at the login folder of its account in `MPW_HOME`. `agy` has no official way to keep its
 /// login apart, so it gets nothing here and is reported as using the system login (P8).
-pub(crate) fn profile_env(kind: RunnerKind, home: &Home) -> Result<Vec<(String, OsString)>> {
+pub(crate) fn profile_env(
+    kind: RunnerKind,
+    home: &Home,
+    profile: &str,
+) -> Result<Vec<(String, OsString)>> {
     Ok(match kind {
         RunnerKind::Claude => vec![(
             "CLAUDE_CONFIG_DIR".to_owned(),
-            home.profile("claude", DEFAULT_PROFILE)?.into_os_string(),
+            home.profile("claude", profile)?.into_os_string(),
         )],
         _ => Vec::new(),
     })
@@ -249,6 +253,8 @@ pub(crate) fn executable(name: &str, override_variable: Option<&str>) -> Result<
 
 pub(crate) struct Launch<'a> {
     pub home: &'a Home,
+    /// The account the agent runs as.
+    pub profile: &'a str,
     pub permission: Option<PermissionMode>,
     pub project: &'a Path,
     pub worktree: &'a Path,
@@ -260,6 +266,8 @@ pub(crate) struct Launch<'a> {
 
 pub(crate) struct ResumeLaunch<'a> {
     pub home: &'a Home,
+    /// The account the agent runs as.
+    pub profile: &'a str,
     pub permission: Option<PermissionMode>,
     pub project: &'a Path,
     pub worktree: &'a Path,
@@ -425,6 +433,7 @@ fn strip_ansi(input: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn base_spec(
     home: &Home,
+    profile: &str,
     kind: RunnerKind,
     executable: &Path,
     project: &Path,
@@ -473,7 +482,7 @@ fn base_spec(
         ("MPW_DISPATCH".to_owned(), OsString::from(dispatch)),
         ("MPW_TASK".to_owned(), OsString::from(task)),
     ];
-    env_set.extend(profile_env(kind, home)?);
+    env_set.extend(profile_env(kind, home, profile)?);
     Ok(CommandSpec {
         program: executable.to_path_buf(),
         cwd: worktree.to_path_buf(),
@@ -500,6 +509,8 @@ fn optional_args(kind: RunnerKind, permission: Option<PermissionMode>) -> Result
 /// the chosen mode and nothing between it and the owner.
 pub(crate) struct FreeLaunch<'a> {
     pub home: &'a Home,
+    /// The account the agent runs as.
+    pub profile: &'a str,
     pub kind: RunnerKind,
     pub executable: &'a Path,
     pub project: &'a Path,
@@ -525,6 +536,7 @@ pub(crate) fn build_free_command(launch: &FreeLaunch<'_>) -> Result<CommandSpec>
     }
     let mut spec = base_spec(
         launch.home,
+        launch.profile,
         kind,
         launch.executable,
         launch.project,
@@ -603,6 +615,7 @@ pub(crate) fn build_start_command(
     }
     let mut spec = base_spec(
         launch.home,
+        launch.profile,
         kind,
         executable,
         launch.project,
@@ -709,6 +722,7 @@ pub(crate) fn build_resume_command(
     }
     let mut spec = base_spec(
         launch.home,
+        launch.profile,
         kind,
         executable,
         launch.project,
@@ -832,6 +846,7 @@ mod tests {
     fn free(kind: RunnerKind, permission: PermissionMode, home: &Home) -> CommandSpec {
         build_free_command(&FreeLaunch {
             home,
+            profile: "default",
             kind,
             executable: Path::new("agent"),
             project: Path::new("/tmp/project"),
@@ -932,6 +947,7 @@ mod tests {
         let (_dir, home) = home();
         let launch = ResumeLaunch {
             home: &home,
+            profile: "default",
             permission: None,
             project,
             worktree,
@@ -991,6 +1007,7 @@ mod tests {
         let (_dir, home) = home();
         let launch = Launch {
             home: &home,
+            profile: "default",
             permission: None,
             project: Path::new("/tmp/project"),
             worktree: Path::new("/tmp/project/task"),

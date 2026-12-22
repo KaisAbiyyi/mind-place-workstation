@@ -5,7 +5,9 @@
 //! Requests name a project by its registry id or by the topic its keys start with, and a
 //! session by its dispatch id, so every existing route keeps its form.
 
-use crate::agents::{AgentProvider, AgentRequest, Agents};
+use crate::agents::{
+    AgentProvider, AgentRequest, Agents, CreateRequest, ProfileRequest, RenameRequest,
+};
 use crate::board::Board;
 use crate::connections;
 use crate::home::Home;
@@ -15,7 +17,7 @@ use crate::registry::{Entry, ProjectState, Registry};
 use crate::runner::PermissionMode;
 use crate::runtime::{
     encode, save, unavailable, DispatchRequest, HookRequest, PtyCloseRequest, PtyInputRequest,
-    PtyResizeRequest, Runtime,
+    PtyResizeRequest, ResumeRequest, Runtime,
 };
 use crate::sessions::{Place, SessionKind, Sessions, Start};
 use mpw_core::claims::{Clock, SystemClock};
@@ -96,6 +98,8 @@ struct PlanRequest {
     id: String,
     provider: AgentProvider,
     #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
     cols: Option<u16>,
     #[serde(default)]
     rows: Option<u16>,
@@ -106,6 +110,8 @@ struct PlanRequest {
 struct StartRequest {
     project: String,
     provider: AgentProvider,
+    #[serde(default)]
+    profile: Option<String>,
     mode: PermissionMode,
     #[serde(default)]
     model: Option<String>,
@@ -319,6 +325,7 @@ impl Workspace {
                 view["added_at_ms"] = json!(entry.added_at_ms);
                 view["error"] = json!(error);
                 view["steps"] = json!(entry.steps);
+                view["last_profile"] = json!(entry.last_profile);
             }
             found.push(view);
         }
@@ -365,7 +372,9 @@ impl Workspace {
                     "project": session["project"],
                     "title": session["project_name"],
                     "text": "",
-                    "by": session["provider"],
+                    "by": session["profile"]["label"]
+                        .as_str()
+                        .map_or_else(|| session["provider"].clone(), |label| json!(label)),
                     "since_ms": session["updated_at_ms"]
                         .as_i64()
                         .or_else(|| session["started_at_ms"].as_i64())
@@ -392,6 +401,7 @@ impl Workspace {
                     "project": open.entry.id,
                     "project_name": open.entry.name,
                     "provider": session["runner"],
+                    "profile": session["profile"],
                     "mode": session["permission"],
                     "model": session["model"],
                     "place": "worktree",
@@ -412,6 +422,10 @@ impl Workspace {
         found.sort_by_key(|session| {
             std::cmp::Reverse(session["started_at_ms"].as_i64().unwrap_or_default())
         });
+        let names = self.names();
+        for session in &mut found {
+            session["profile"] = named(&names, session["profile"].as_str());
+        }
         Ok(found)
     }
 
@@ -522,6 +536,7 @@ impl Workspace {
     fn ledger(&self) -> Result<Value> {
         let mut entries = Vec::new();
         let mut pace = Vec::new();
+        let names = self.names();
         for open in self.opened()? {
             let file = open.entry.path.join(".mindplace/runtime/ledger.sqlite3");
             if !file.is_file() {
@@ -535,6 +550,7 @@ impl Workspace {
                     "task": entry.task_id,
                     "free": entry.role == "session",
                     "provider": entry.provider,
+                    "profile": named(&names, entry.profile.as_deref()),
                     "source": entry.source,
                     "mode": entry.mode,
                     "place": entry.place,
@@ -575,7 +591,30 @@ impl Workspace {
     }
 
     pub(crate) fn connections(&self, id: &str) -> Result<Value> {
-        connections::view(&self.project(id)?.entry.path, Some(&self.home))
+        self.connections_of(&self.project(id)?.entry.path)
+    }
+
+    fn connections_of(&self, root: &Path) -> Result<Value> {
+        // A damaged profile file must not hide what the project itself declares.
+        let accounts = self
+            .agents
+            .profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|profile| profile.enabled && profile.provider == AgentProvider::Claude)
+            .map(|profile| (profile.id, profile.label))
+            .collect::<Vec<_>>();
+        connections::view(root, Some((&self.home, &accounts)))
+    }
+
+    /// The name of every account, for showing what a session ran as.
+    fn names(&self) -> BTreeMap<String, String> {
+        self.agents
+            .profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|profile| (profile.id, profile.label))
+            .collect()
     }
 
     /// Owner routes that exist only with a workspace. `None` when the path is not one.
@@ -610,8 +649,26 @@ impl Workspace {
             ["workspace", "settings"] => parse(body).and_then(|body| self.save_settings(&body)),
             ["agents", "login"] => parse(body).and_then(|body| self.login(&body, true)),
             ["agents", "logout"] => parse(body).and_then(|body| self.login(&body, false)),
-            ["agents", "refresh"] => parse::<AgentRequest>(body)
-                .and_then(|body| self.agents.refresh(body.provider))
+            ["agents", "refresh"] => parse::<ProfileRequest>(body)
+                .and_then(|body| self.agents.refresh(&body.profile))
+                .map(|status| json!(status)),
+            ["agents", "detect"] => self.agents.detect().map(|found| json!(found)),
+            ["agents", "create"] => parse::<CreateRequest>(body)
+                .and_then(|body| self.agents.create(&body))
+                .and_then(|made| self.agents.refresh(&made.id))
+                .map(|status| json!(status)),
+            ["agents", "setup", "skip"] => self.agents.skip_setup().map(|()| json!({})),
+            ["agents", "enable"] => parse::<ProfileRequest>(body)
+                .and_then(|body| self.idle(&body.profile).map(|()| body))
+                .and_then(|body| self.agents.enable(&body.profile))
+                .and_then(|status| self.agents.refresh(&status.id))
+                .map(|status| json!(status)),
+            ["agents", "disable"] => parse::<ProfileRequest>(body)
+                .and_then(|body| self.idle(&body.profile).map(|()| body))
+                .and_then(|body| self.agents.disable(&body.profile))
+                .map(|status| json!(status)),
+            ["agents", "rename"] => parse::<RenameRequest>(body)
+                .and_then(|body| self.agents.rename(&body.profile, &body.label))
                 .map(|status| json!(status)),
             ["sessions", "start"] => parse(body).and_then(|body| self.start(body)),
             ["sessions", "resume"] => parse(body).and_then(|body| self.resume(&body)),
@@ -628,12 +685,12 @@ impl Workspace {
             ["projects", id, "mcp", "add"] => parse(body).and_then(|body| {
                 let root = self.project(id)?.entry.path.clone();
                 connections::add(&root, &body)?;
-                connections::view(&root, Some(&self.home))
+                self.connections_of(&root)
             }),
             ["projects", id, "mcp", "remove"] => parse(body).and_then(|body| {
                 let root = self.project(id)?.entry.path.clone();
                 connections::remove(&root, &body)?;
-                connections::view(&root, Some(&self.home))
+                self.connections_of(&root)
             }),
             _ => return None,
         })
@@ -646,6 +703,8 @@ impl Workspace {
             "home": self.home.root(),
             "version": crate::DAEMON_VERSION,
             "daemon": std::env::current_exe().ok(),
+            "setup_skipped": self.agents.setup_skipped().unwrap_or(false),
+            "claude_missing": matches!(crate::runner::RunnerKind::Claude.program(), Ok(None)),
         }))
     }
 
@@ -712,7 +771,7 @@ impl Workspace {
     /// Opens the agent that proposes the plan, always in the mode that asks first.
     fn plan(&self, request: &PlanRequest) -> Result<Value> {
         let entry = self.pending(&request.id)?;
-        self.agents.require_ready(request.provider)?;
+        let profile = self.choose(&entry, request.provider, request.profile.as_deref())?;
         if self.sessions.busy(&entry.id)? {
             return Err(MpwError::NotClaimable(
                 "an agent is already planning this project".into(),
@@ -728,6 +787,7 @@ impl Workspace {
             root: &entry.path,
             topic: "",
             provider: request.provider,
+            profile: &profile,
             permission: PermissionMode::Ask,
             confirmed: false,
             model: None,
@@ -738,6 +798,7 @@ impl Workspace {
         })?;
         self.registry
             .set_state(&entry.id, ProjectState::Initializing, None, entry.steps)?;
+        self.remember(&entry.id, &profile);
         Ok(started)
     }
 
@@ -804,23 +865,82 @@ impl Workspace {
     }
 
     fn login(self: &Arc<Self>, request: &AgentRequest, login: bool) -> Result<Value> {
+        // A login that changes under a running session would change whose account it uses.
+        self.idle(&request.profile)?;
         let spec = self.agents.terminal_command(request, login)?;
         let size = PtySizeSpec::validated(request.cols, request.rows)?;
         let agents = Arc::clone(&self.agents);
-        let provider = request.provider;
+        let profile = request.profile.clone();
         self.sessions.login(
-            provider,
+            &request.profile,
             &spec,
             size,
             Box::new(move || {
-                let _ = agents.refresh(provider);
+                let _ = agents.refresh(&profile);
             }),
         )
     }
 
+    /// Fails while a session of MPW runs on this account.
+    fn idle(&self, profile: &str) -> Result<()> {
+        if self
+            .all_sessions()?
+            .iter()
+            .any(|session| session["alive"] == true && session["profile"]["id"] == profile)
+        {
+            return Err(MpwError::NotClaimable(
+                "a session is still running on this account; close it first".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The account a new session or plan of `entry` runs as, once it is known to be signed in.
+    fn choose(
+        &self,
+        entry: &Entry,
+        provider: AgentProvider,
+        named: Option<&str>,
+    ) -> Result<String> {
+        let profile = self
+            .agents
+            .select(provider, named, entry.last_profile.as_deref())?;
+        self.agents.require_ready(&profile)?;
+        Ok(profile)
+    }
+
+    /// Only after a start that worked. The session runs whether or not this is written.
+    fn remember(&self, project: &str, profile: &str) {
+        if let Err(err) = self.registry.set_last_profile(project, profile) {
+            eprintln!("the account of the project could not be remembered: {err}");
+        }
+    }
+
+    /// A dispatch of a task session, from the screen or from the CLI.
+    pub(crate) fn dispatch(&self, open: &Open, mut request: DispatchRequest) -> Result<Value> {
+        let Some(provider) = crate::runtime::account_provider(request.runner) else {
+            return open.runtime.dispatch(request);
+        };
+        let entry = self.registry.get(&open.entry.id)?;
+        let profile = self.choose(&entry, provider, request.profile.as_deref())?;
+        request.profile = Some(profile.clone());
+        let started = open.runtime.dispatch(request)?;
+        self.remember(&entry.id, &profile);
+        Ok(started)
+    }
+
+    /// A task session goes on as the account it was started with, and only as that one.
+    pub(crate) fn resume_task(&self, open: &Open, request: ResumeRequest) -> Result<Value> {
+        if let Some((_, profile)) = open.runtime.account(&request.dispatch)? {
+            self.agents.require_ready(&profile)?;
+        }
+        open.runtime.resume(request)
+    }
+
     fn start(self: &Arc<Self>, request: StartRequest) -> Result<Value> {
         let open = self.project(&request.project)?;
-        self.agents.require_ready(request.provider)?;
+        let entry = self.registry.get(&open.entry.id)?;
+        let profile = self.choose(&entry, request.provider, request.profile.as_deref())?;
         if let Some(task) = request.task.filter(|task| !task.trim().is_empty()) {
             let project = self.by_task(&task)?;
             if project.entry.id != open.entry.id {
@@ -848,7 +968,9 @@ impl Workspace {
                 rows: request.rows,
                 permission: Some(request.mode),
                 confirm_full_access: request.confirm_full_access,
+                profile: Some(profile.clone()),
             })?;
+            self.remember(&entry.id, &profile);
             return Ok(json!({
                 "id": started["dispatch"],
                 "mode": request.mode,
@@ -856,13 +978,14 @@ impl Workspace {
             }));
         }
         let topic = self.topic(&open, &request.project)?;
-        self.sessions.start(&Start {
+        let started = self.sessions.start(&Start {
             kind: SessionKind::Session,
             project: &open.entry.id,
             project_name: &open.entry.name,
             root: &open.entry.path,
             topic: &topic,
             provider: request.provider,
+            profile: &profile,
             permission: request.mode,
             confirmed: request.confirm_full_access,
             model: request
@@ -874,7 +997,9 @@ impl Workspace {
             prompt: request.prompt.as_deref(),
             add_dir: None,
             size: PtySizeSpec::validated(request.cols, request.rows)?,
-        })
+        })?;
+        self.remember(&entry.id, &profile);
+        Ok(started)
     }
 
     fn resume(&self, request: &ResumeSession) -> Result<Value> {
@@ -883,25 +1008,35 @@ impl Workspace {
                 (None, None) => None,
                 (cols, rows) => Some(PtySizeSpec::validated(cols, rows)?),
             };
+            let (_, profile) = self.sessions.account(&request.id)?;
+            self.agents.require_ready(&profile)?;
             return self
                 .sessions
                 .resume(&request.id, request.confirm_full_access, size);
         }
-        let resumed =
-            self.by_dispatch(&request.id)?
-                .runtime
-                .resume(crate::runtime::ResumeRequest {
-                    dispatch: request.id.clone(),
-                    prompt: None,
-                    mode: Some(crate::runner::SessionMode::Pty),
-                    provider_session_id: None,
-                    cols: request.cols,
-                    rows: request.rows,
-                    lease_ms: None,
-                    confirm_full_access: request.confirm_full_access,
-                })?;
+        let resumed = self.resume_task(
+            &*self.by_dispatch(&request.id)?,
+            ResumeRequest {
+                dispatch: request.id.clone(),
+                prompt: None,
+                mode: Some(crate::runner::SessionMode::Pty),
+                provider_session_id: None,
+                cols: request.cols,
+                rows: request.rows,
+                lease_ms: None,
+                confirm_full_access: request.confirm_full_access,
+            },
+        )?;
         Ok(json!({ "id": resumed["dispatch"] }))
     }
+}
+
+/// `{id, label}` of an account, or `null` when none was recorded.
+fn named(names: &BTreeMap<String, String>, id: Option<&str>) -> Value {
+    id.map_or(Value::Null, |id| {
+        // An id the file no longer holds still says which account it was.
+        json!({ "id": id, "label": names.get(id).map_or(id, String::as_str) })
+    })
 }
 
 /// Project ids in the log of a folder.

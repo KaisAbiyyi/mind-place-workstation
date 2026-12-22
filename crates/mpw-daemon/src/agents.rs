@@ -4,8 +4,12 @@
 //! own login command in a terminal. It never reads, copies or records a credential: from the
 //! status answer only the fields in [`ClaudeStatus`] are parsed, and the output of a login
 //! terminal stays in memory.
+//!
+//! Each account is a profile (`MPW-WP26`, [`crate::profiles`]). The login folders of the
+//! terminal are only asked whether they are signed in.
 
-use crate::home::{resolved, Home, DEFAULT_PROFILE};
+use crate::home::{resolved, Home};
+use crate::profiles::{self, Profile, ProfileKind};
 use crate::runner::{self, CommandSpec, PermissionMode, RunnerKind};
 use crate::runtime::unavailable;
 use mpw_core::claims::{Clock, SystemClock};
@@ -13,6 +17,7 @@ use mpw_core::{MpwError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -72,28 +77,67 @@ pub enum Isolation {
     Unknown,
 }
 
+/// What the program said about one login.
+#[derive(Clone, Debug, Serialize)]
+struct Check {
+    path: Option<String>,
+    version: Option<String>,
+    state: LoginState,
+    /// `claude.ai`, `none` …, as the provider names it.
+    auth_method: Option<String>,
+    expires_at: Option<Value>,
+    isolation: Isolation,
+    /// A short code the UI turns into words.
+    reason: Option<&'static str>,
+    checked_at_ms: Option<i64>,
+}
+
+impl Check {
+    fn waiting(provider: AgentProvider) -> Self {
+        Self {
+            path: None,
+            version: None,
+            state: LoginState::Checking,
+            auth_method: None,
+            expires_at: None,
+            isolation: isolation(provider),
+            reason: None,
+            checked_at_ms: None,
+        }
+    }
+}
+
+/// An account as the owner sees it.
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentStatus {
+    pub id: String,
     pub provider: AgentProvider,
-    pub profile: String,
+    pub kind: ProfileKind,
+    pub label: String,
+    pub enabled: bool,
+    pub pending: bool,
+    pub found_as: Option<String>,
     pub path: Option<String>,
     pub version: Option<String>,
     pub state: LoginState,
-    /// `claude.ai`, `none` …, as the provider names it.
     pub auth_method: Option<String>,
     pub expires_at: Option<Value>,
     pub isolation: Isolation,
-    /// A short code the UI turns into words.
     pub reason: Option<&'static str>,
     pub modes: Vec<PermissionMode>,
     pub checked_at_ms: Option<i64>,
 }
 
+/// A terminal login folder that is signed in and has no separate login in MPW yet.
+#[derive(Clone, Debug, Serialize)]
+pub struct Candidate {
+    pub folder: String,
+    pub suggested_label: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRequest {
-    pub provider: AgentProvider,
-    #[serde(default = "default_profile")]
     pub profile: String,
     /// Logging out of a system login reaches beyond MPW; the owner must have agreed to that.
     #[serde(default)]
@@ -104,8 +148,28 @@ pub struct AgentRequest {
     pub rows: Option<u16>,
 }
 
-fn default_profile() -> String {
-    DEFAULT_PROFILE.to_owned()
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRequest {
+    pub profile: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameRequest {
+    pub profile: String,
+    pub label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub provider: AgentProvider,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The terminal login folder this separate login was offered for.
+    #[serde(default)]
+    pub found_as: Option<String>,
 }
 
 /// The only fields of `claude auth status` MPW looks at. Account details are skipped by the
@@ -125,7 +189,13 @@ struct ClaudeStatus {
 #[derive(Debug)]
 pub struct Agents {
     home: Home,
-    known: Mutex<BTreeMap<AgentProvider, AgentStatus>>,
+    /// Read, or made from the earlier setup, when first needed.
+    profiles: Mutex<Option<profiles::Stored>>,
+    checks: Mutex<BTreeMap<String, Check>>,
+}
+
+fn missing_profile() -> MpwError {
+    MpwError::InvalidInput("no account with that id".into())
 }
 
 fn isolation(provider: AgentProvider) -> Isolation {
@@ -151,169 +221,423 @@ fn at_least(version: &str, wanted: [u32; 3]) -> bool {
 
 impl Agents {
     pub fn new(home: &Home) -> Self {
-        let known = AgentProvider::ALL
-            .into_iter()
-            .map(|provider| {
-                (
-                    provider,
-                    AgentStatus {
-                        provider,
-                        profile: default_profile(),
-                        path: None,
-                        version: None,
-                        state: LoginState::Checking,
-                        auth_method: None,
-                        expires_at: None,
-                        isolation: isolation(provider),
-                        reason: None,
-                        modes: PermissionMode::ALL.to_vec(),
-                        checked_at_ms: None,
-                    },
-                )
-            })
-            .collect();
         Self {
             home: home.clone(),
-            known: Mutex::new(known),
+            profiles: Mutex::default(),
+            checks: Mutex::default(),
         }
     }
 
-    pub fn list(&self) -> Result<Vec<AgentStatus>> {
-        Ok(self
-            .known
-            .lock()
-            .map_err(unavailable)?
-            .values()
-            .cloned()
-            .collect())
+    /// Changes the profiles and writes them before anyone sees the change.
+    fn update<T>(&self, change: impl FnOnce(&mut profiles::Stored) -> Result<T>) -> Result<T> {
+        let mut held = self.profiles.lock().map_err(unavailable)?;
+        let current = self.load(&mut held)?;
+        let mut next = current.clone();
+        let out = change(&mut next)?;
+        profiles::save(&self.home, &next)?;
+        *current = next;
+        Ok(out)
     }
 
-    /// Fails unless the provider is known to be signed in.
-    pub(crate) fn require_ready(&self, provider: AgentProvider) -> Result<()> {
-        let state = self.status(provider)?.state;
-        let state = if state == LoginState::Checking {
-            self.refresh(provider)?.state
-        } else {
-            state
-        };
+    /// The first time a home is opened without profiles, the one login of the earlier setup is
+    /// taken over as it is (`MPW-WP26` §8). No folder is moved and nobody signs in again.
+    fn load<'a>(&self, held: &'a mut Option<profiles::Stored>) -> Result<&'a mut profiles::Stored> {
+        if held.is_none() {
+            *held = Some(match profiles::load(&self.home)? {
+                Some(found) => found,
+                None => {
+                    // Only a clear "not signed in" sets the folder aside. An answer that
+                    // cannot be relied on keeps it in use.
+                    let keep = if profiles::default_folder_used(&self.home) {
+                        let default = &profiles::initial(Some(true)).profiles[0];
+                        Some(self.inspect(default)?.state != LoginState::SignedOut)
+                    } else {
+                        None
+                    };
+                    let made = profiles::initial(keep);
+                    profiles::save(&self.home, &made)?;
+                    made
+                }
+            });
+        }
+        held.as_mut().ok_or_else(missing_profile)
+    }
+
+    pub(crate) fn profiles(&self) -> Result<Vec<Profile>> {
+        let mut held = self.profiles.lock().map_err(unavailable)?;
+        Ok(self.load(&mut held)?.profiles.clone())
+    }
+
+    pub(crate) fn setup_skipped(&self) -> Result<bool> {
+        let mut held = self.profiles.lock().map_err(unavailable)?;
+        Ok(self.load(&mut held)?.setup_skipped)
+    }
+
+    /// "Later", for the accounts that were found.
+    pub(crate) fn skip_setup(&self) -> Result<()> {
+        self.update(|stored| {
+            stored.setup_skipped = true;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn profile(&self, id: &str) -> Result<Profile> {
+        self.profiles()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(missing_profile)
+    }
+
+    fn check(&self, profile: &Profile) -> Result<Check> {
+        Ok(self
+            .checks
+            .lock()
+            .map_err(unavailable)?
+            .get(&profile.id)
+            .cloned()
+            .unwrap_or_else(|| Check::waiting(profile.provider)))
+    }
+
+    fn status(&self, profile: Profile) -> Result<AgentStatus> {
+        let check = self.check(&profile)?;
+        Ok(AgentStatus {
+            id: profile.id,
+            provider: profile.provider,
+            kind: profile.kind,
+            label: profile.label,
+            enabled: profile.enabled,
+            pending: profile.pending,
+            found_as: profile.found_as,
+            path: check.path,
+            version: check.version,
+            state: check.state,
+            auth_method: check.auth_method,
+            expires_at: check.expires_at,
+            isolation: check.isolation,
+            reason: check.reason,
+            modes: PermissionMode::ALL.to_vec(),
+            checked_at_ms: check.checked_at_ms,
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<AgentStatus>> {
+        self.profiles()?
+            .into_iter()
+            .map(|profile| self.status(profile))
+            .collect()
+    }
+
+    /// The account a request is for; see [`profiles::select`].
+    pub(crate) fn select(
+        &self,
+        provider: AgentProvider,
+        named: Option<&str>,
+        last: Option<&str>,
+    ) -> Result<String> {
+        profiles::select(&self.profiles()?, provider, named, last)
+    }
+
+    /// Fails unless the account is attached and known to be signed in.
+    pub(crate) fn require_ready(&self, id: &str) -> Result<()> {
+        let profile = self.profile(id)?;
+        if !profile.enabled && !profile.pending {
+            return Err(MpwError::NotClaimable(format!(
+                "{} is detached from Mind Place; enable it again in Settings",
+                profile.label
+            )));
+        }
+        let mut state = self.check(&profile)?.state;
+        if state == LoginState::Checking {
+            state = self.refresh(id)?.state;
+        }
         if state == LoginState::Ready {
             Ok(())
         } else {
             Err(MpwError::NotClaimable(format!(
                 "{} is not signed in; finish its setup in Settings first",
-                provider.as_str()
+                profile.label
             )))
         }
     }
 
-    fn status(&self, provider: AgentProvider) -> Result<AgentStatus> {
-        self.known
-            .lock()
-            .map_err(unavailable)?
-            .get(&provider)
-            .cloned()
-            .ok_or_else(|| MpwError::InvalidInput("unknown provider".into()))
-    }
-
-    /// Asks every provider in the background.
+    /// Asks every account in the background.
     pub fn refresh_all(self: &Arc<Self>) {
-        for provider in AgentProvider::ALL {
-            let agents = Arc::clone(self);
-            std::thread::spawn(move || {
-                let _ = agents.refresh(provider);
-            });
-        }
+        let agents = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Ok(found) = agents.profiles() else {
+                return;
+            };
+            for profile in found {
+                let agents = Arc::clone(&agents);
+                std::thread::spawn(move || {
+                    let _ = agents.refresh(&profile.id);
+                });
+            }
+        });
     }
 
     /// Asks the provider itself for its version and login state.
-    pub fn refresh(&self, provider: AgentProvider) -> Result<AgentStatus> {
-        let status = self.inspect(provider)?;
-        self.known
+    pub fn refresh(&self, id: &str) -> Result<AgentStatus> {
+        let profile = self.profile(id)?;
+        let check = self.inspect(&profile)?;
+        if profile.pending && check.state == LoginState::Ready {
+            self.change(id, |profile| {
+                profile.pending = false;
+                profile.unused = false;
+                profile.enabled = true;
+            })?;
+        }
+        self.checks
             .lock()
             .map_err(unavailable)?
-            .insert(provider, status.clone());
-        Ok(status)
+            .insert(profile.id.clone(), check);
+        self.status(self.profile(id)?)
     }
 
-    fn inspect(&self, provider: AgentProvider) -> Result<AgentStatus> {
-        let mut status = AgentStatus {
+    fn inspect(&self, profile: &Profile) -> Result<Check> {
+        let provider = profile.provider;
+        let mut check = Check {
             checked_at_ms: Some(SystemClock.now_ms()),
             state: LoginState::Unknown,
-            path: None,
-            version: None,
-            auth_method: None,
-            expires_at: None,
-            reason: None,
-            // An earlier check may have found it elsewhere; this one decides again.
-            isolation: isolation(provider),
-            ..self.status(provider)?
+            ..Check::waiting(provider)
         };
         let Ok(Some(program)) = provider.runner().program() else {
-            status.state = LoginState::Missing;
-            status.reason = Some("not_installed");
-            return Ok(status);
+            check.state = LoginState::Missing;
+            check.reason = Some("not_installed");
+            return Ok(check);
         };
-        status.path = Some(program.display().to_string());
-        let answer = self.ask(provider, &program, &["--version"])?;
-        status.version = answer.as_ref().and_then(|(_, text)| version_of(text));
+        check.path = Some(program.display().to_string());
+        let env = runner::profile_env(provider.runner(), &self.home, &profile.id)?;
+        let answer = self.ask(&program, &["--version"], &env)?;
+        check.version = answer.as_ref().and_then(|(_, text)| version_of(text));
         match provider {
             AgentProvider::Claude => {
-                let Some((_, text)) = self.ask(provider, &program, &["auth", "status"])? else {
-                    status.reason = Some("no_answer");
-                    return Ok(status);
+                let Some(found) = self.claude_status(&program, &env)? else {
+                    check.reason = Some("no_answer");
+                    return Ok(check);
                 };
-                let Ok(found) = serde_json::from_str::<ClaudeStatus>(text.trim()) else {
-                    status.reason = Some("no_answer");
-                    return Ok(status);
-                };
-                let wanted = resolved(&self.home.profile(provider.as_str(), DEFAULT_PROFILE)?)?;
+                let wanted = resolved(&self.home.profile(provider.as_str(), &profile.id)?)?;
                 if found
                     .config_directory
                     .and_then(|path| resolved(Path::new(&path)).ok())
                     .is_none_or(|path| path != wanted)
                 {
                     // The login it speaks of is not the one MPW keeps apart.
-                    status.isolation = Isolation::Unknown;
-                    status.reason = Some("not_isolated");
-                    return Ok(status);
+                    check.isolation = Isolation::Unknown;
+                    check.reason = Some("not_isolated");
+                    return Ok(check);
                 }
-                status.auth_method = found
+                check.auth_method = found
                     .auth_method
                     .map(|method| method.chars().take(64).collect());
-                status.expires_at = found
+                check.expires_at = found
                     .login_expires_at
                     .filter(|value| value.is_number() || value.is_string());
-                status.state = if found.logged_in {
+                check.state = if found.logged_in {
                     LoginState::Ready
                 } else {
                     LoginState::SignedOut
                 };
             }
             AgentProvider::Agy => {
-                if !status
+                if !check
                     .version
                     .as_deref()
                     .is_some_and(|version| at_least(version, AGY_LOGIN_SINCE))
                 {
-                    status.reason = Some("version_has_no_status");
-                    return Ok(status);
+                    check.reason = Some("version_has_no_status");
+                    return Ok(check);
                 }
-                match self.ask(provider, &program, &["login", "--status"])? {
-                    Some((Some(0), _)) => status.state = LoginState::Ready,
-                    Some((Some(1), _)) => status.state = LoginState::SignedOut,
-                    _ => status.reason = Some("no_answer"),
+                match self.ask(&program, &["login", "--status"], &env)? {
+                    Some((Some(0), _)) => check.state = LoginState::Ready,
+                    Some((Some(1), _)) => check.state = LoginState::SignedOut,
+                    _ => check.reason = Some("no_answer"),
                 }
             }
         }
-        Ok(status)
+        Ok(check)
+    }
+
+    fn claude_status(
+        &self,
+        program: &Path,
+        env: &[(String, OsString)],
+    ) -> Result<Option<ClaudeStatus>> {
+        Ok(self
+            .ask(program, &["auth", "status"], env)?
+            .and_then(|(_, text)| serde_json::from_str(text.trim()).ok()))
+    }
+
+    /// Looks for terminal login folders that are signed in (D1, D2). The answer of the program
+    /// is the only thing learned about them, and nothing is stored.
+    pub(crate) fn detect(&self) -> Result<Vec<Candidate>> {
+        let profiles = self.profiles()?;
+        let (Ok(Some(program)), Some(home)) = (RunnerKind::Claude.program(), profiles::user_home())
+        else {
+            return Ok(Vec::new());
+        };
+        let folders: Vec<String> = profiles::terminal_folders(&home)
+            .into_iter()
+            .filter(|folder| profiles::may_be_asked(&home, folder))
+            .collect();
+        let signed_in: Vec<String> = std::thread::scope(|scope| {
+            let asked: Vec<_> = folders
+                .iter()
+                .map(|folder| {
+                    let (home, program) = (&home, &program);
+                    scope.spawn(move || {
+                        // D3: the terminal's own default is asked without the variable, which
+                        // `ask` removes; setting it to that folder means something else.
+                        let env = if folder == ".claude" {
+                            Vec::new()
+                        } else {
+                            vec![(
+                                "CLAUDE_CONFIG_DIR".to_owned(),
+                                home.join(folder).into_os_string(),
+                            )]
+                        };
+                        self.claude_status(program, &env)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|status| status.logged_in)
+                    })
+                })
+                .collect();
+            folders
+                .iter()
+                .zip(asked)
+                .filter_map(|(folder, asked)| asked.join().unwrap_or(false).then(|| folder.clone()))
+                .collect()
+        });
+        let mut taken: Vec<String> = profiles
+            .iter()
+            .map(|profile| profile.label.clone())
+            .collect();
+        let mut found = Vec::new();
+        for folder in signed_in {
+            if profiles
+                .iter()
+                .any(|profile| profile.found_as.as_deref() == Some(folder.as_str()))
+            {
+                continue;
+            }
+            let suggested =
+                profiles::next_label(&taken.iter().map(String::as_str).collect::<Vec<_>>());
+            taken.push(suggested.clone());
+            found.push(Candidate {
+                folder,
+                suggested_label: suggested,
+            });
+        }
+        Ok(found)
+    }
+
+    /// An empty login folder of MPW's own, for the owner to sign in to. Asking twice for the
+    /// same terminal folder gives the same profile.
+    pub(crate) fn create(&self, request: &CreateRequest) -> Result<AgentStatus> {
+        if request.provider != AgentProvider::Claude {
+            return Err(MpwError::InvalidInput(
+                "only Claude Code can keep a separate login".into(),
+            ));
+        }
+        let label = request.label.as_deref().map(profiles::label).transpose()?;
+        if RunnerKind::Claude.program()?.is_none() {
+            return Err(MpwError::Unavailable(
+                "Claude Code is not installed; install it from code.claude.com/docs/en/setup"
+                    .into(),
+            ));
+        }
+        let folder = match request.found_as.as_deref() {
+            None => None,
+            Some(name) => {
+                let found = profiles::user_home().is_some_and(|home| {
+                    profiles::terminal_folders(&home)
+                        .iter()
+                        .any(|folder| folder == name)
+                        && profiles::may_be_asked(&home, name)
+                });
+                if !found {
+                    return Err(MpwError::InvalidInput(
+                        "that login folder was not found".into(),
+                    ));
+                }
+                Some(name.to_owned())
+            }
+        };
+        let id = self.update(|stored| {
+            let profiles = &mut stored.profiles;
+            let taken: Vec<String> = profiles
+                .iter()
+                .map(|profile| profile.label.clone())
+                .collect();
+            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+            if let Some(known) = profiles
+                .iter()
+                .find(|profile| folder.is_some() && profile.found_as == folder)
+            {
+                return Ok(known.id.clone());
+            }
+            if let Some(free) = profiles.iter_mut().find(|profile| profile.unused) {
+                free.unused = false;
+                free.found_as = folder;
+                if let Some(label) = label {
+                    free.label = label;
+                }
+                return Ok(free.id.clone());
+            }
+            let id = crate::registry::ulid(SystemClock.now_ms())?.to_ascii_lowercase();
+            profiles.push(Profile {
+                id: id.clone(),
+                provider: AgentProvider::Claude,
+                kind: ProfileKind::Isolated,
+                label: label.unwrap_or_else(|| profiles::next_label(&taken)),
+                enabled: false,
+                pending: true,
+                unused: false,
+                found_as: folder,
+            });
+            Ok(id)
+        })?;
+        self.status(self.profile(&id)?)
+    }
+
+    fn change(&self, id: &str, change: impl FnOnce(&mut Profile)) -> Result<AgentStatus> {
+        self.update(|stored| {
+            let profile = stored
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .ok_or_else(missing_profile)?;
+            change(profile);
+            Ok(())
+        })?;
+        self.status(self.profile(id)?)
+    }
+
+    pub(crate) fn enable(&self, id: &str) -> Result<AgentStatus> {
+        self.change(id, |profile| profile.enabled = !profile.pending)
+    }
+
+    /// Takes the account off the lists. Its login and its folder stay as they are.
+    pub(crate) fn disable(&self, id: &str) -> Result<AgentStatus> {
+        self.change(id, |profile| {
+            profile.enabled = false;
+            profile.pending = false;
+            profile.unused = false;
+        })
+    }
+
+    pub(crate) fn rename(&self, id: &str, label: &str) -> Result<AgentStatus> {
+        let label = profiles::label(label)?;
+        self.change(id, |profile| profile.label = label)
     }
 
     /// Runs a short official command without a terminal. `None` when it does not end in time.
     fn ask(
         &self,
-        provider: AgentProvider,
         program: &Path,
         args: &[&str],
+        env: &[(String, OsString)],
     ) -> Result<Option<(Option<i32>, String)>> {
         let mut command = Command::new(program);
         command
@@ -322,10 +646,11 @@ impl Agents {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        command.env_remove("CLAUDE_CONFIG_DIR");
         for name in runner::credential_variables() {
             command.env_remove(name);
         }
-        for (name, value) in runner::profile_env(provider.runner(), &self.home)? {
+        for (name, value) in env {
             command.env(name, value);
         }
         crate::process::no_window(&mut command);
@@ -375,18 +700,19 @@ impl Agents {
         request: &AgentRequest,
         login: bool,
     ) -> Result<CommandSpec> {
-        let provider = request.provider;
-        if request.profile != DEFAULT_PROFILE {
-            return Err(MpwError::InvalidInput(
-                "only the default profile exists for now".into(),
+        let profile = self.profile(&request.profile)?;
+        if !profile.enabled && !profile.pending {
+            return Err(MpwError::NotClaimable(
+                "enable this account before using its login".into(),
             ));
         }
+        let provider = profile.provider;
         let program = provider
             .runner()
             .program()?
             .ok_or_else(|| MpwError::Unavailable("provider has no program".into()))?;
         let modern = self
-            .status(provider)?
+            .check(&profile)?
             .version
             .is_some_and(|version| at_least(&version, AGY_LOGIN_SINCE));
         let args: &[&str] = match (provider, login) {
@@ -413,7 +739,7 @@ impl Agents {
             program,
             cwd: self.home.root().to_path_buf(),
             args: args.iter().map(Into::into).collect(),
-            env_set: runner::profile_env(provider.runner(), &self.home)?,
+            env_set: runner::profile_env(provider.runner(), &self.home, &profile.id)?,
             env_remove: runner::credential_variables(),
         })
     }
@@ -455,10 +781,7 @@ mod tests {
             ("sh", ["-c", "echo 9.8.7; sleep 12 &"])
         };
         let started = Instant::now();
-        let (code, text) = agents
-            .ask(AgentProvider::Agy, Path::new(program), &args)
-            .unwrap()
-            .unwrap();
+        let (code, text) = agents.ask(Path::new(program), &args, &[]).unwrap().unwrap();
         assert!(started.elapsed() < Duration::from_secs(8));
         assert_eq!(code, Some(0));
         assert_eq!(version_of(&text).as_deref(), Some("9.8.7"));
