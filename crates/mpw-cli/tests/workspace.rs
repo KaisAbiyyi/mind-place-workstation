@@ -1285,6 +1285,17 @@ fn terminal_logins_are_found_and_offered_a_login_of_their_own() {
     let second = second["id"].as_str().unwrap().to_owned();
     assert_eq!(world.post("agents/detect", json!({})), json!([]));
 
+    // Detaching an account nobody signed in to does not let "use again" attach it.
+    let spare = world.post("agents/create", json!({ "provider": "claude" }));
+    let spare = spare["id"].as_str().unwrap().to_owned();
+    world.post("agents/disable", json!({ "profile": spare }));
+    assert_eq!(world.account(&spare)["pending"], false);
+    world.refused("agents/login", json!({ "profile": spare }));
+    world.post("agents/enable", json!({ "profile": spare }));
+    let again = world.account(&spare);
+    assert_eq!(again["pending"], true, "{again}");
+    assert_eq!(again["enabled"], false, "{again}");
+
     // Each login, and its logout, stays in MPW's own folders.
     world.sign_in_to(&first);
     world.sign_in_to(&second);
@@ -1299,6 +1310,10 @@ fn terminal_logins_are_found_and_offered_a_login_of_their_own() {
     }
     world.post("agents/logout", json!({ "profile": first }));
     wait_for(|| (world.account(&first)["state"] == "signed_out").then_some(()));
+    // One that was ready before comes back attached, signed in or not.
+    world.post("agents/disable", json!({ "profile": first }));
+    world.post("agents/enable", json!({ "profile": first }));
+    assert_eq!(world.account(&first)["enabled"], true);
     assert_eq!(world.account(&second)["state"], "ready");
     for (name, content) in files(&user) {
         if name.ends_with("fixture-login") {

@@ -237,6 +237,8 @@ export interface TaskDispatch {
   readonly model?: string;
   readonly effort?: string;
   readonly template_version?: string;
+  /** Id of the account to run as; without it the daemon picks by its rules. */
+  readonly profile?: string;
 }
 
 export interface OperatorSession {

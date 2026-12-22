@@ -32,8 +32,13 @@ export function startingAccount(agents: readonly AgentStatus[], last: string | n
 /** The choices of an account select. One that is not ready can only be the remembered one. */
 export function accountChoices(env: Env, agents: readonly AgentStatus[], wanted: string): { value: string; label: string; disabled?: boolean }[] {
   const { t } = env.i18n;
+  // A pick that is no longer attached stays, so no other account takes its place.
+  const lost = wanted !== "" && !usableAccounts(agents).some((item) => item.id === wanted);
   return [
     ...(wanted === "" ? [{ value: "", label: t("session.account.choose") }] : []),
+    ...(lost
+      ? [{ value: wanted, label: t("session.account.gone", { account: agents.find((item) => item.id === wanted)?.label ?? wanted }) }]
+      : []),
     ...usableAccounts(agents).map((item) => ({
       value: item.id,
       label: item.state === "ready" ? item.label : t("session.account.off", { account: item.label }),
@@ -433,8 +438,9 @@ export function agentsPanel(env: Env, gate: Gate, api: WorkspaceClient, options:
       }
       const offers = Array.isArray(found) ? found : [];
       const anyReady = accounts.some((agent) => agent.enabled && agent.state === "ready");
-      // Antigravity is usually ready already, so found Claude accounts keep the setup open too.
-      const offering = !active && !skipped && offers.length > 0;
+      // Antigravity is usually ready already, so found accounts, and one still waiting for its
+      // first login, keep the setup open too.
+      const offering = !active && !skipped && (offers.length > 0 || claude.some((agent) => agent.pending));
       if (options.setup && terminal === undefined && (unknown || (anyReady && !offering))) {
         return [];
       }

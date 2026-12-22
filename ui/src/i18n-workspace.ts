@@ -253,6 +253,15 @@ const TEXT = {
   "session.account": ["Akun", "Account"],
   "session.account.choose": ["Pilih akun", "Choose an account"],
   "session.account.off": ["{account} (belum siap)", "{account} (not ready)"],
+  "session.account.gone": ["{account} (dilepas)", "{account} (detached)"],
+  "session.account.lost": [
+    "Akun yang dipilih sudah dilepas dari Mind Place. Pilih akun lain.",
+    "The chosen account was detached from Mind Place. Choose another.",
+  ],
+  "session.account.failed": [
+    "Daftar akun tidak bisa dibaca, jadi agent ini belum bisa dimulai. Tutup lalu buka lagi.",
+    "The accounts could not be read, so this agent cannot be started yet. Close this and open it again.",
+  ],
   "session.account.unready": ["Akun ini belum siap. Selesaikan loginnya di Pengaturan, atau pilih akun lain.", "This account is not ready. Finish its login in Settings, or choose another."],
   "session.resume.as": ["Lanjutkan di {account}", "Resume as {account}"],
   "session.resume.account": ["Tidak bisa dilanjutkan: akun {account} dilepas atau belum login.", "Cannot resume: the account {account} is detached or not logged in."],

@@ -216,7 +216,9 @@ export function initScreen(env: Env, gate: Gate, api: WorkspaceClient, id: strin
       );
     } else {
       body.push(
-        field(env, t("session.account"), account),
+        field(env, t("session.account"), account,
+          account.value !== "" && !usableAccounts(data.agents).some((agent) => agent.id === account.value)
+            ? t("session.account.lost") : undefined),
         h(
           "div",
           { class: "mpw-row-tags" },

@@ -43,6 +43,9 @@ pub struct Profile {
     /// Nobody was ever seen signed in to it; it is attached the first time it is ready.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// The owner detached a pending one, which stops it from waiting for its first login.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
     /// The folder of the earlier setup while nothing claimed it; the first separate login does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unused: bool,
@@ -50,6 +53,13 @@ pub struct Profile {
     /// MPW cannot know which account was signed in to afterwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_as: Option<String>,
+}
+
+impl Profile {
+    /// Still waiting for its first login, so it has a login button and is attached once ready.
+    pub(crate) fn waiting(&self) -> bool {
+        self.pending && !self.detached
+    }
 }
 
 /// The contents of `profiles.json`.
@@ -164,6 +174,7 @@ pub(crate) fn initial(default: Option<bool>) -> Stored {
         label: DEFAULT_LABEL.into(),
         enabled: keep,
         pending: !keep,
+        detached: false,
         unused: !keep,
         found_as: None,
     });
@@ -174,6 +185,7 @@ pub(crate) fn initial(default: Option<bool>) -> Stored {
         label: "Antigravity".into(),
         enabled: true,
         pending: false,
+        detached: false,
         unused: false,
         found_as: None,
     };
@@ -203,7 +215,7 @@ pub(crate) fn select(
                 "that account belongs to another provider".into(),
             ));
         }
-        if profile.pending {
+        if profile.waiting() {
             return Err(MpwError::NotClaimable(format!(
                 "{} is not signed in; finish its setup in Settings first",
                 profile.label

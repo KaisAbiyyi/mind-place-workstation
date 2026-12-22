@@ -300,13 +300,14 @@ impl Agents {
 
     fn status(&self, profile: Profile) -> Result<AgentStatus> {
         let check = self.check(&profile)?;
+        let waiting = profile.waiting();
         Ok(AgentStatus {
             id: profile.id,
             provider: profile.provider,
             kind: profile.kind,
             label: profile.label,
             enabled: profile.enabled,
-            pending: profile.pending,
+            pending: waiting,
             found_as: profile.found_as,
             path: check.path,
             version: check.version,
@@ -340,7 +341,7 @@ impl Agents {
     /// Fails unless the account is attached and known to be signed in.
     pub(crate) fn require_ready(&self, id: &str) -> Result<()> {
         let profile = self.profile(id)?;
-        if !profile.enabled && !profile.pending {
+        if !profile.enabled && !profile.waiting() {
             return Err(MpwError::NotClaimable(format!(
                 "{} is detached from Mind Place; enable it again in Settings",
                 profile.label
@@ -380,7 +381,7 @@ impl Agents {
     pub fn refresh(&self, id: &str) -> Result<AgentStatus> {
         let profile = self.profile(id)?;
         let check = self.inspect(&profile)?;
-        if profile.pending && check.state == LoginState::Ready {
+        if profile.waiting() && check.state == LoginState::Ready {
             self.change(id, |profile| {
                 profile.pending = false;
                 profile.unused = false;
@@ -593,6 +594,7 @@ impl Agents {
                 label: label.unwrap_or_else(|| profiles::next_label(&taken)),
                 enabled: false,
                 pending: true,
+                detached: false,
                 unused: false,
                 found_as: folder,
             });
@@ -615,14 +617,18 @@ impl Agents {
     }
 
     pub(crate) fn enable(&self, id: &str) -> Result<AgentStatus> {
-        self.change(id, |profile| profile.enabled = !profile.pending)
+        // One that was never ready goes back to waiting for its first login.
+        self.change(id, |profile| {
+            profile.detached = false;
+            profile.enabled = !profile.pending;
+        })
     }
 
     /// Takes the account off the lists. Its login and its folder stay as they are.
     pub(crate) fn disable(&self, id: &str) -> Result<AgentStatus> {
         self.change(id, |profile| {
             profile.enabled = false;
-            profile.pending = false;
+            profile.detached = profile.pending;
             profile.unused = false;
         })
     }
@@ -701,7 +707,7 @@ impl Agents {
         login: bool,
     ) -> Result<CommandSpec> {
         let profile = self.profile(&request.profile)?;
-        if !profile.enabled && !profile.pending {
+        if !profile.enabled && !profile.waiting() {
             return Err(MpwError::NotClaimable(
                 "enable this account before using its login".into(),
             ));

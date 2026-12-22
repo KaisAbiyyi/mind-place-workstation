@@ -183,7 +183,9 @@ export function sessionsScreen(
       { class: "ui2-card mpw-form", attrs: { "data-form": "session", "aria-label": t("session.new") } },
       h("h3", { class: "ui2-h3" }, t("session.new")),
       field(env, t("session.project"), project),
-      field(env, t("session.account"), account, agent !== undefined && unready ? t("session.account.unready") : undefined),
+      field(env, t("session.account"), account, !unready ? undefined
+        : agent !== undefined ? t("session.account.unready")
+        : account.value !== "" ? t("session.account.lost") : undefined),
       field(env, t("session.mode"), mode, t(`mode.${mode.value as PermissionMode}.hint`)),
       agent?.provider === "claude" ? field(env, t("session.model"), model, t("session.model.hint")) : null,
       h(

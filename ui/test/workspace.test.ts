@@ -373,6 +373,18 @@ test("found accounts keep the setup open beside a ready Antigravity, until the o
   assert.equal(view.root.byAttr("data-candidate", ".claude").length, 1, "it stays in Settings");
 });
 
+test("an account waiting for its first login stays on Home until the owner says later", async (context) => {
+  const view = await open(context, fakeWorkspace({
+    agents: [agent({ id: "new", pending: true, enabled: false, state: "signed_out", found_as: ".claude" }), agy({ state: "ready" })],
+    candidates: [],
+  }));
+  assert.equal(view.root.byAttr("data-setup", "true").length, 1);
+  assert.ok(view.root.byFid("login:new"));
+  await view.press("setup-later");
+  await view.later();
+  assert.equal(view.root.byAttr("data-setup", "true").length, 0);
+});
+
 test("Settings names each account; one can be added, renamed, detached and enabled again", async (context) => {
   const view = await open(context, fakeWorkspace({
     agents: [...two(), agent({ id: "old", label: "Lama", enabled: false })],
@@ -561,6 +573,23 @@ test("an existing repository: the owner's changes are named, and a missing autho
 
 const workingWorld = (over: Partial<World> = {}) =>
   fakeWorkspace({ projects: [ready, folder], agents: [agent({ state: "ready" }), agy({ state: "ready" })], ...over });
+
+test("a picked account that is detached stays picked, and Start stays off", async (context) => {
+  const fake = workingWorld({ agents: two() });
+  const view = await open(context, fake);
+  await view.press("tab:sessions");
+  await view.press("session-new");
+  await view.choose("session-account", "second");
+  fake.world.agents = two().map((item) => (item.id === "second" ? { ...item, enabled: false } : item));
+  const picked = () => (view.root.byFid("session-account") as FakeNode & { value: string }).value;
+  // The form stays open while the list of accounts is asked again, and is drawn once more after.
+  await view.later();
+  assert.equal(picked(), "second");
+  await view.choose("session-mode", "ask");
+  assert.equal(picked(), "second", "a later redraw does not fill in the one that is left");
+  assert.ok(disabled(view.root.byFid("session-start")));
+  assert.match(view.root.text(), /Claude B \(dilepas\).*sudah dilepas dari Mind Place/);
+});
 
 test("a new session: only ready projects, the default mode, and modes a provider lacks are off with the reason", async (context) => {
   const view = await open(context, workingWorld());
