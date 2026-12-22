@@ -4,6 +4,7 @@ import { createHttpDaemonClient, mount, type DaemonClient, type MountOptions, ty
 import type {
   AgentStatus, ConnectionsView, InitPlan, InitSurvey, LedgerView, WorkspaceClient, WorkspaceProject, WorkspaceSession,
 } from "../src/workspace-types.ts";
+import { splitCommand } from "../src/screens/connections.ts";
 import { createHost, settle, type FakeNode } from "./fake-dom.ts";
 import { chain, fakeClient, home, HOUR, NOW, projectView } from "./fixtures.ts";
 
@@ -467,6 +468,13 @@ test("the inbox filters by project and opens a waiting session", async (context)
   assert.match(view.root.text(), /Agent menunggu jawaban di terminal.*Lain · Claude Code · menunggu 1 jam/);
   await view.press("needs:01SESSION");
   assert.match(view.root.text(), /halo dari program/);
+});
+
+test("a command line is split at spaces outside quotes, wherever the quotes are", () => {
+  assert.deepEqual(splitCommand('node server.js --dir="C:\\My Files"'), ["node", "server.js", "--dir=C:\\My Files"]);
+  assert.deepEqual(splitCommand('"C:\\Program Files\\node.exe"  -y ""'), ["C:\\Program Files\\node.exe", "-y", ""]);
+  assert.deepEqual(splitCommand('a b"c d"e "unfinished part'), ["a", "bc de", "unfinished part"]);
+  assert.deepEqual(splitCommand("   "), []);
 });
 
 test("MCP secrets are masked whatever arrives; a server can be added and removed", async (context) => {

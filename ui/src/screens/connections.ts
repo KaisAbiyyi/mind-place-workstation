@@ -6,9 +6,12 @@ import { field, panel, selectInput, textInput, type Gate, type Panel } from "./p
 
 export type ConnectionsTab = "skills" | "mcp";
 
-/** Splits a command line into its program and arguments; double quotes keep spaces. */
+/**
+ * Splits a command line into its program and arguments. Double quotes keep spaces, also in
+ * the middle of a word (`--dir="C:\My Files"`), and are not part of the value.
+ */
 export function splitCommand(line: string): string[] {
-  return [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2] ?? "");
+  return [...line.matchAll(/(?:[^\s"]|"[^"]*"?)+/g)].map((match) => match[0].replaceAll('"', ""));
 }
 
 /** The skills a project carries, and the MCP servers its agents can reach. */
